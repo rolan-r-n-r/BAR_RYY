@@ -22,7 +22,6 @@ import ipaddress
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any, Union, List
 from urllib.parse import urlparse
-import json
 from core.security import _is_ip_restricted
 
 logger = logging.getLogger(__name__)

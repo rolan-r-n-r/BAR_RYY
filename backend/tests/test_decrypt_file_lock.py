@@ -5,7 +5,6 @@ Concurrency and multi-process OS-level kernel file locking tests for /decrypt/{b
 import os
 import uuid
 import pytest
-import pytest_asyncio
 import httpx
 from fastapi.testclient import TestClient
 from app import app

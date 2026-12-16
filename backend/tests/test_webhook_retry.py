@@ -6,7 +6,7 @@ import asyncio
 import socket
 import pytest
 import httpx
-from unittest.mock import AsyncMock, patch, MagicMock, call
+from unittest.mock import AsyncMock, patch, call
 from services import webhook_service
 
 

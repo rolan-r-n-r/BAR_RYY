@@ -4,7 +4,6 @@ import base64
 import hmac
 import hashlib
 import warnings
-from datetime import datetime, timedelta
 from typing import TypedDict
 from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import hashes

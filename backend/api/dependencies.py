@@ -1,5 +1,4 @@
 """Dependency injection for FastAPI routes."""
-from typing import Generator
 from core.config import settings, Settings
 from services.file_service import get_file_service, FileService
 from services.encryption_service import get_encryption_service, EncryptionService
