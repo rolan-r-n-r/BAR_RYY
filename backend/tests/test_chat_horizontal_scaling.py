@@ -332,11 +332,7 @@ async def test_websocket_broadcast_across_workers_via_pubsub():
     p1, s1 = await svc.join_session(token, ws_1, "Alice", pin=pin)
     assert s1 == svc.JoinStatus.OK
 
-    # Simulate Worker 2: save Worker 1's participants, clear local _SESSIONS, connect Worker 2 client
-    w1_participants = dict(svc._SESSIONS[token].participants)
-    w1_task = svc._PUBSUB_TASKS.get(token)
-
-    # Start Worker 2 view of session
+    # Simulate Worker 2: reset local participants, connect Worker 2 client
     svc._SESSIONS[token].participants.clear()
     ws_2 = _make_mock_websocket()
     p2, s2 = await svc.join_session(token, ws_2, "Bob")
@@ -668,5 +664,60 @@ async def test_app_lifespan_closes_async_redis_client():
                                         async with lifespan(app):
                                             pass
     mock_close_async_redis.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_extend_ttl_across_workers_prevents_premature_countdown_burn():
+    """BUG-003: Worker 1 with 0 local participants must honor extend_ttl executed on Worker 2."""
+    shared_redis = FakeAsyncRedisClient()
+    sync_facade = FakeSyncRedisClient(shared_redis)
+
+    svc.set_async_redis_client(shared_redis)
+    security.set_redis_client(sync_facade)
+
+    # Worker 1 creates a short-lived session (2s TTL)
+    orig_min_ttl = svc.MIN_TTL_SECONDS
+    svc.MIN_TTL_SECONDS = 1
+    try:
+        token, pin, orig_expiry = svc.create_session(2)
+        worker1_session = svc._SESSIONS[token]
+        assert len(worker1_session.participants) == 0  # Worker 1 has no WS listeners
+
+        # Simulate Worker 2: reset local memory and join creator on Worker 2
+        saved_w1_sessions = svc._SESSIONS.copy()
+        svc._SESSIONS.clear()
+        svc._PUBSUB_TASKS.clear()
+
+        ws_creator = _make_mock_websocket()
+        creator, status = await svc.join_session(token, ws_creator, "Creator", pin=pin)
+        assert status == svc.JoinStatus.OK
+
+        # Creator on Worker 2 extends TTL by 120 seconds
+        extended = await svc.extend_ttl(token, creator.participant_id, 120)
+        assert extended is True
+
+        # Redis active_sessions ZSET score must reflect the new expiry
+        zscore = shared_redis.zsets["chat:active_sessions"][token]
+        assert zscore > orig_expiry.timestamp() + 100
+
+        # Restore Worker 1 state (still has original expires_at in RAM and 0 participants)
+        # Force Worker 1's in-memory expires_at into the past to simulate original timer expiring
+        svc._SESSIONS.clear()
+        svc._PUBSUB_TASKS.clear()
+        svc._SESSIONS.update(saved_w1_sessions)
+        worker1_session.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+
+        # Worker 1's _countdown_loop / _sync check runs — it must sync from Redis and NOT destroy!
+        synced_exp = await svc._sync_session_expiry_from_redis(worker1_session)
+        assert synced_exp is not None
+        assert synced_exp > datetime.now(timezone.utc) + timedelta(seconds=60)
+        assert await shared_redis.get(f"chat:session:{token}") is not None
+        assert await svc.cleanup_expired_sessions() == 0
+    finally:
+        svc.MIN_TTL_SECONDS = orig_min_ttl
+        # Clean up any background _destroy_task spawned during create_session
+        for s in list(svc._SESSIONS.values()):
+            if s._destroy_task and not s._destroy_task.done():
+                s._destroy_task.cancel()
 
 

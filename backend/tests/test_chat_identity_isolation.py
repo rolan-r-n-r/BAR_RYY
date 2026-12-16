@@ -147,3 +147,34 @@ def test_codebase_data_structures_zero_name_lookups():
     assert "participants[display_name]" not in source
     assert "participants[name]" not in source
     assert "participants[participant_name]" not in source
+
+
+@pytest.mark.asyncio
+async def test_participant_list_never_leaks_participant_token():
+    """SEC-003: Peer broadcasts and participant_list must never expose participant_token secrets."""
+    token, pin, _ = chat_service.create_session(300)
+
+    ws_creator = AsyncMock()
+    ws_peer = AsyncMock()
+
+    creator, _ = await chat_service.join_session(token, ws_creator, "Alice", pin=pin)
+    peer, _ = await chat_service.join_session(token, ws_peer, "Bob")
+
+    # Creator's own 'joined' payload may contain creator's own token, but participant_list must not
+    joined_creator_payload = ws_creator.send_json.call_args_list[0].args[0]
+    assert joined_creator_payload["type"] == "joined"
+    assert joined_creator_payload["participant_token"] == creator.participant_token
+    for entry in joined_creator_payload["participant_list"]:
+        assert "participant_token" not in entry
+
+    # Peer join broadcast to creator and peer's 'joined' participant_list must omit creator's token
+    joined_peer_payload = ws_peer.send_json.call_args_list[0].args[0]
+    assert joined_peer_payload["participant_token"] == peer.participant_token
+    for entry in joined_peer_payload["participant_list"]:
+        assert "participant_token" not in entry
+        assert creator.participant_token not in str(entry)
+
+    # Creator received system broadcast when Bob joined; verify no participant_token exposed
+    system_join_payload = ws_creator.send_json.call_args_list[1].args[0]
+    for entry in system_join_payload["participant_list"]:
+        assert "participant_token" not in entry

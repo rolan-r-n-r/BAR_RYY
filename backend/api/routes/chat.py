@@ -62,7 +62,6 @@ import html
 import logging
 import os
 import uuid
-from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -71,7 +70,7 @@ from core import security
 from core.config import settings
 from core.csrf import _origin_is_allowed
 from models.schemas import ChatCreateRequest
-from services import chat_service
+from services import analytics, chat_service
 
 logger = logging.getLogger(__name__)
 
@@ -245,7 +244,7 @@ async def create_chat_session(req: Request, body: ChatCreateRequest):
 
     Rate-limited to 5 sessions per IP per minute.
     """
-    security.check_rate_limit(req, limit=5)
+    security.check_rate_limit(req, limit=security.RATE_LIMITS["/chat/create"])
 
     try:
         token, pin, expires_at = chat_service.create_session(
@@ -288,7 +287,7 @@ async def get_chat_info(req: Request, token: str):
 
     Rate-limited to 30 requests per IP per minute to prevent enumeration.
     """
-    security.check_rate_limit(req, limit=30)
+    security.check_rate_limit(req, limit=security.RATE_LIMITS["/chat/*/info"])
 
     if not _valid_session_token(token):
         raise HTTPException(status_code=404, detail="Session not found")
@@ -341,7 +340,7 @@ async def chat_websocket(token: str, websocket: WebSocket):
         await websocket.close(code=4004, reason="Invalid session token")
         return
 
-    client_ip: str = websocket.client.host if websocket.client else "unknown"
+    client_ip: str = analytics.get_client_ip(websocket)
 
     if not security.check_ws_rate_limit(client_ip):
         await websocket.close(code=4029, reason="Connection rate limit exceeded")
@@ -370,6 +369,16 @@ async def chat_websocket(token: str, websocket: WebSocket):
         # ── 4. Wait for join frame (10-second timeout) ───────────────────
         try:
             raw = await asyncio.wait_for(websocket.receive_json(), timeout=10.0)
+        except (ValueError, KeyError, TypeError):
+            await websocket.send_json(
+                {
+                    "type": "error",
+                    "text": 'Expected {"type": "join", "display_name": "..."}',
+                    "code": "bad_handshake",
+                }
+            )
+            await websocket.close(code=4003, reason="Invalid handshake")
+            return
         except asyncio.TimeoutError:
             await websocket.send_json(
                 {
@@ -512,8 +521,8 @@ async def chat_websocket(token: str, websocket: WebSocket):
         while True:
             try:
                 data = await websocket.receive_json()
-            except ValueError:
-                # Non-JSON frame — ignore.
+            except (ValueError, KeyError, TypeError):
+                # Non-JSON or binary frame — ignore without disconnecting.
                 continue
 
             if not isinstance(data, dict):
@@ -530,8 +539,8 @@ async def chat_websocket(token: str, websocket: WebSocket):
                     await chat_service.broadcast_message(
                         token=token,
                         ws_id=ws_id,
-                        ciphertext=str(raw_ct)[: chat_service._E2E_CIPHERTEXT_MAX + 10],
-                        iv=str(raw_iv)[: chat_service._E2E_IV_MAX + 10],
+                        ciphertext=str(raw_ct)[: chat_service._E2E_CIPHERTEXT_MAX + 1],
+                        iv=str(raw_iv)[: chat_service._E2E_IV_MAX + 1],
                     )
                 else:
                     # Plaintext path — rejected; all messages must be end-to-end encrypted

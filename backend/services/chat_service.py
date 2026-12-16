@@ -80,9 +80,10 @@ _E2E_PUBKEY_MAX: int = 512
 #: 512 leaves ample room for future algorithm changes).
 _E2E_WRAPPED_KEY_MAX: int = 512
 
-#: Maximum base64 length of an AES-GCM ciphertext for a 2 000-char plaintext
-#: (≈ 2 667 b64 chars + padding).  4 096 is a safe ceiling.
-_E2E_CIPHERTEXT_MAX: int = 4_096
+#: Maximum base64 length of an AES-GCM ciphertext for 2 000 multi-byte UTF-8
+#: characters (up to 6 000–8 000 UTF-8 bytes + 16-byte GCM tag ≈ 10 688 b64
+#: chars). 12 288 provides headroom without silently truncating valid messages.
+_E2E_CIPHERTEXT_MAX: int = 12_288
 
 #: AES-GCM IV is always 12 raw bytes → 16 base64 chars.  Allow 32 for padding.
 _E2E_IV_MAX: int = 32
@@ -471,7 +472,6 @@ def _make_participant_list(session: _ChatSession) -> list[dict]:
     return [
         {
             "participant_id": p.participant_id,
-            "participant_token": p.participant_token,
             "ws_id": p.ws_id,
             "display_name": p.display_name,
             "name": p.display_name,
@@ -633,7 +633,12 @@ async def _get_participant_list_async(session: _ChatSession) -> list[dict]:
         try:
             raw_entries = await client.hvals(f"chat:session:{session.token}:participants")
             if raw_entries:
-                return [json.loads(e) for e in raw_entries]
+                entries = []
+                for raw in raw_entries:
+                    entry = json.loads(raw)
+                    entry.pop("participant_token", None)
+                    entries.append(entry)
+                return entries
         except Exception:
             pass
     return _make_participant_list(session)
@@ -894,6 +899,32 @@ async def _broadcast(
 # ---------------------------------------------------------------------------
 
 
+async def _sync_session_expiry_from_redis(session: _ChatSession) -> Optional[datetime]:
+    """
+    Refresh ``session.expires_at`` and ``session.locked`` from Redis if present.
+
+    Prevents a worker that owns ``_countdown_loop`` without active local
+    Pub/Sub subscribers from destroying a session after another worker
+    processes ``extend_ttl``.
+    """
+    client = await get_async_redis_client()
+    if client is None:
+        return None
+    try:
+        raw = await client.get(f"chat:session:{session.token}")
+        if not raw:
+            return None
+        meta = json.loads(raw)
+        if "expires_at" in meta:
+            redis_exp = datetime.fromisoformat(meta["expires_at"])
+            if redis_exp > session.expires_at:
+                session.expires_at = redis_exp
+        session.locked = bool(meta.get("locked", session.locked))
+        return session.expires_at
+    except Exception:
+        return None
+
+
 async def _countdown_loop(token: str, session: _ChatSession) -> None:
     """
     Background task for a session.
@@ -903,8 +934,9 @@ async def _countdown_loop(token: str, session: _ChatSession) -> None:
       - Every 10 s when more than 60 s remain.
       - Every 1 s when ≤ 60 s remain (so the UI can animate a smooth timer).
 
-    Remaining time is always computed from ``session.expires_at - now`` so
-    that event-loop contention and GC pauses do not accumulate into drift.
+    Remaining time is always computed from ``session.expires_at - now`` (and
+    synced from Redis if extended on another worker) so that event-loop
+    contention, GC pauses, and multi-worker TTL extensions remain accurate.
 
     Calls ``_destroy_session`` when the TTL expires.
     """
@@ -913,6 +945,10 @@ async def _countdown_loop(token: str, session: _ChatSession) -> None:
             now = datetime.now(timezone.utc)
             remaining = (session.expires_at - now).total_seconds()
 
+            if remaining <= 0 or not session.participants:
+                await _sync_session_expiry_from_redis(session)
+                remaining = (session.expires_at - datetime.now(timezone.utc)).total_seconds()
+
             if remaining <= 0:
                 break
 
@@ -920,8 +956,12 @@ async def _countdown_loop(token: str, session: _ChatSession) -> None:
             sleep_for = max(0.05, min(interval, remaining))
             await asyncio.sleep(sleep_for)
 
-            # Always recompute from the wall clock — never trust accumulated sleep time.
+            # Always recompute from the wall clock — and confirm with Redis
+            # before broadcasting ticks without local listeners or burning.
             remaining = (session.expires_at - datetime.now(timezone.utc)).total_seconds()
+            if remaining <= 0 or not session.participants:
+                await _sync_session_expiry_from_redis(session)
+                remaining = (session.expires_at - datetime.now(timezone.utc)).total_seconds()
 
             await _broadcast(
                 session,
@@ -1287,7 +1327,6 @@ async def join_session(
         try:
             p_dict = {
                 "participant_id": pid,
-                "participant_token": ptoken,
                 "ws_id": pid,
                 "display_name": safe_name,
                 "name": safe_name,
@@ -1432,12 +1471,22 @@ async def broadcast_message(
 
     # ── Build payload ──────────────────────────────────────────────────────
     if e2e_mode:
-        # Size-cap and base64 format check — content is never inspected.
-        ct = str(ciphertext)[:_E2E_CIPHERTEXT_MAX]
-        nonce = str(iv)[:_E2E_IV_MAX]
-        if not ct or not _B64_RE.match(ct):
+        # Reject oversized or malformed E2EE payloads cleanly — never truncate
+        # ciphertext silently, as slicing destroys the trailing AES-GCM auth tag.
+        ct = str(ciphertext)
+        nonce = str(iv)
+        if not ct or len(ct) > _E2E_CIPHERTEXT_MAX:
+            if len(ct) > _E2E_CIPHERTEXT_MAX:
+                try:
+                    await participant.ws.send_json(
+                        {"type": "error", "text": "Message exceeds maximum encrypted size."}
+                    )
+                except Exception:
+                    pass
             return False
-        if not nonce or not _B64_RE.match(nonce):
+        if not _B64_RE.match(ct):
+            return False
+        if not nonce or len(nonce) > _E2E_IV_MAX or not _B64_RE.match(nonce):
             return False
 
         payload = {
@@ -1805,6 +1854,7 @@ async def extend_ttl(token: str, actor_ws_id: str, extra_seconds: int) -> bool:
                 meta["expires_at"] = new_expiry.isoformat()
                 await client.set(f"chat:session:{token}", json.dumps(meta), ex=remaining)
             await client.expire(f"chat:session:{token}:participants", remaining)
+            await client.zadd("chat:active_sessions", {token: new_expiry.timestamp()})
         except Exception as exc:
             logger.warning("Failed to update TTL in Redis: %s", exc)
 
@@ -1835,9 +1885,14 @@ async def cleanup_expired_sessions() -> int:
     Returns the number of sessions purged.
     """
     now = datetime.now(timezone.utc)
-    expired_tokens = [
-        t for t, s in list(_SESSIONS.items()) if now >= s.expires_at
-    ]
+    expired_tokens = []
+    for t, s in list(_SESSIONS.items()):
+        if now >= s.expires_at:
+            await _sync_session_expiry_from_redis(s)
+            if now >= s.expires_at:
+                expired_tokens.append(t)
+
+    destroyed_set = set(expired_tokens)
     for token in expired_tokens:
         # Cancel the (crashed or stalled) background task first so it cannot
         # race with the destroy we are about to run.
@@ -1850,6 +1905,20 @@ async def cleanup_expired_sessions() -> int:
         # Broadcast 'destroyed' + close WebSockets + purge from _SESSIONS.
         await _destroy_session(token)
 
+    # Also clean up expired sessions registered globally in Redis (e.g. if creator worker exited).
+    redis_purged = 0
+    client = await get_async_redis_client()
+    if client is not None and hasattr(client, "zrangebyscore"):
+        try:
+            stale_redis_tokens = await client.zrangebyscore("chat:active_sessions", "-inf", now.timestamp())
+            for rtok in stale_redis_tokens or []:
+                if rtok not in destroyed_set:
+                    await _destroy_session(rtok)
+                    destroyed_set.add(rtok)
+                    redis_purged += 1
+        except Exception as exc:
+            logger.debug("Redis expired-session sweep error: %s", exc)
+
     # Evict stale PIN rate-limit entries so _pin_rl._records does not grow
     # forever.  Entries with no failures inside the current window are safe
     # to discard — is_blocked() would return False for them anyway.
@@ -1859,4 +1928,4 @@ async def cleanup_expired_sessions() -> int:
             "PIN rate-limiter: pruned %d stale key(s) from memory.", pruned_keys
         )
 
-    return len(expired_tokens)
+    return len(expired_tokens) + redis_purged

@@ -148,3 +148,50 @@ class TestBroadcastSlowlorisAndErrorHandling:
         stalled_ws.close.assert_awaited_once_with(
             code=1001, reason="Broadcast timeout or connection error"
         )
+
+
+class TestE2ECiphertextLimits:
+    """Regression tests for BUG-001 (multi-byte UTF-8 E2EE ciphertext sizing and rejection)."""
+
+    @pytest.mark.asyncio
+    async def test_multibyte_e2e_ciphertext_over_4096_chars_succeeds_intact(self):
+        """An 8 032-char valid base64 ciphertext (representing ~2 000 CJK chars) must broadcast untruncated."""
+        token, pin, _ = svc.create_session(300)
+        sender_ws = _make_mock_ws()
+        peer_ws = _make_mock_ws()
+
+        sender, _ = await svc.join_session(token, sender_ws, "Sender", pin=pin)
+        _, _ = await svc.join_session(token, peer_ws, "Peer")
+        sender_ws.send_json.reset_mock()
+        peer_ws.send_json.reset_mock()
+
+        # 8032 chars of valid base64 (multiple of 4), > old 4096 cap
+        large_ct = "ABCD" * 2008
+        iv = "QUJDREVGR0hJSktM"  # 16 chars (12 bytes base64)
+        ok = await svc.broadcast_message(token, sender.participant_id, ciphertext=large_ct, iv=iv)
+        assert ok is True
+
+        sent_payload = peer_ws.send_json.call_args.args[0]
+        assert sent_payload["type"] == "message"
+        assert sent_payload["ciphertext"] == large_ct
+
+    @pytest.mark.asyncio
+    async def test_oversized_e2e_ciphertext_rejected_with_error_not_truncated(self):
+        """Ciphertext larger than _E2E_CIPHERTEXT_MAX must be rejected with error, never sliced."""
+        token, pin, _ = svc.create_session(300)
+        sender_ws = _make_mock_ws()
+        peer_ws = _make_mock_ws()
+
+        sender, _ = await svc.join_session(token, sender_ws, "Sender", pin=pin)
+        _, _ = await svc.join_session(token, peer_ws, "Peer")
+        sender_ws.send_json.reset_mock()
+        peer_ws.send_json.reset_mock()
+
+        oversized_ct = "ABCD" * ((svc._E2E_CIPHERTEXT_MAX // 4) + 2)
+        iv = "QUJDREVGR0hJSktM"
+        ok = await svc.broadcast_message(token, sender.participant_id, ciphertext=oversized_ct, iv=iv)
+        assert ok is False
+
+        peer_ws.send_json.assert_not_called()
+        err_payload = sender_ws.send_json.call_args.args[0]
+        assert err_payload["type"] == "error"
