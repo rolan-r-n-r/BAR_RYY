@@ -63,15 +63,24 @@ async def lifespan(app: FastAPI):
     logger.info("%s shutting down...", settings.app_name)
     cleanup_task.cancel()
     try:
-        await cleanup_task
-    except asyncio.CancelledError:
+        await asyncio.wait_for(cleanup_task, timeout=2.0)
+    except (asyncio.CancelledError, asyncio.TimeoutError):
         pass
-    await chat_service.close_chat_service()
-    await analytics.close_httpx_client()
-    await webhook_service.get_webhook_service().close()
-    await database.close_database()
+
+    async def _shutdown_step(label: str, coro, timeout: float = 5.0) -> None:
+        try:
+            await asyncio.wait_for(coro, timeout=timeout)
+        except asyncio.TimeoutError:
+            logger.warning("Shutdown step '%s' timed out after %.1fs", label, timeout)
+        except Exception as exc:
+            logger.warning("Shutdown step '%s' failed: %s", label, exc)
+
+    await _shutdown_step("chat_service", chat_service.close_chat_service())
+    await _shutdown_step("analytics_httpx", analytics.close_httpx_client())
+    await _shutdown_step("webhook_service", webhook_service.get_webhook_service().close())
+    await _shutdown_step("database", database.close_database())
     security.close_redis_client()
-    await chat_service.close_async_redis_client()
+    await _shutdown_step("async_redis", chat_service.close_async_redis_client())
     logger.info("%s shutdown complete", settings.app_name)
 
 

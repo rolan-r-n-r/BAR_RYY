@@ -246,10 +246,13 @@ class SQLitePool:
     async def init(self):
         """Initialize connections in the pool."""
         self._pool = asyncio.Queue(maxsize=self.max_size)
-        for _ in range(self.max_size):
-            conn = await aiosqlite.connect(self.db_path, isolation_level=None)
+        for idx in range(self.max_size):
+            conn = aiosqlite.connect(self.db_path, isolation_level=None)
+            conn.daemon = True
+            await conn
             conn.row_factory = aiosqlite.Row
-            await conn.execute("PRAGMA journal_mode=WAL")
+            if idx == 0:
+                await conn.execute("PRAGMA journal_mode=WAL")
             await conn.execute("PRAGMA synchronous=NORMAL")
             await conn.execute("PRAGMA busy_timeout=30000")
             await conn.execute("PRAGMA foreign_keys=ON")
@@ -327,7 +330,7 @@ class SQLitePool:
                     self._pool.get_nowait()
                 except asyncio.QueueEmpty:
                     break
-        for conn in self._all_conns:
+        async def _close_one(conn: aiosqlite.Connection) -> None:
             try:
                 await asyncio.wait_for(conn.close(), timeout=2.0)
             except (Exception, asyncio.TimeoutError) as _exc:
@@ -335,6 +338,9 @@ class SQLitePool:
                 stop_running = getattr(conn, "_stop_running", None)
                 if callable(stop_running):
                     stop_running()
+
+        if self._all_conns:
+            await asyncio.gather(*(_close_one(c) for c in self._all_conns), return_exceptions=True)
         self._all_conns.clear()
         self._pool = None
 
