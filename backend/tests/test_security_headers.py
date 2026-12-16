@@ -30,6 +30,7 @@ def client(tmp_path, monkeypatch):
     fs = get_file_service()
     es = get_encryption_service()
 
+    monkeypatch.setenv("SQLITE_POOL_SIZE", "2")
     monkeypatch.setattr(settings, "upload_dir", up_dir)
     monkeypatch.setattr(settings, "generated_dir", gen_dir)
     monkeypatch.setattr(fs, "upload_dir", up_dir)
@@ -72,9 +73,11 @@ def test_share_view_only_preserves_sandbox_csp_header(client):
     assert share_res.headers.get("Content-Security-Policy") == "sandbox; default-src 'none';"
 
 
-def test_default_route_receives_default_csp_header(client):
+def test_default_route_receives_default_csp_header():
     """Non-sandbox routes still receive the default application CSP."""
-    res = client.get("/health")
+    # Health route serves a static response through middleware without needing DB/cleanup lifespan
+    no_lifespan_client = TestClient(app, headers={"X-Requested-With": "XMLHttpRequest"})
+    res = no_lifespan_client.get("/health")
     assert res.status_code == 200
     csp = res.headers.get("Content-Security-Policy", "")
     assert "default-src 'self'" in csp

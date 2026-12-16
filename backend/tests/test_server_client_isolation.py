@@ -33,6 +33,7 @@ def client(tmp_path, monkeypatch):
     fs = get_file_service()
     es = get_encryption_service()
 
+    monkeypatch.setenv("SQLITE_POOL_SIZE", "2")
     monkeypatch.setattr(settings, "upload_dir", up_dir)
     monkeypatch.setattr(settings, "generated_dir", gen_dir)
     monkeypatch.setattr(fs, "upload_dir", up_dir)
