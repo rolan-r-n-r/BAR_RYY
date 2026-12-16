@@ -86,7 +86,7 @@ const FEATURES = [
     icon:  Shield,
     color: '#2C4A6E',
     title: 'Key Fingerprint',
-    desc:  'A 6-char session code lets you verify the encryption key out-of-band. If codes differ across participants, leave immediately.',
+    desc:  'A 16-char session code lets you verify the encryption key out-of-band. If codes differ across participants, leave immediately.',
   },
 ];
 
@@ -567,7 +567,7 @@ function ResultCard({ result, ttlSeconds }) {
             }}
           >
             <AlertCircle size={14} style={{ color: T.red, flexShrink: 0 }} />
-            <p style={{ fontSize: '0.8125rem', color: '#fca5a5' }}>
+            <p style={{ fontSize: '0.8125rem', color: T.red }}>
               Copy failed — please select and copy the link manually.
             </p>
           </div>

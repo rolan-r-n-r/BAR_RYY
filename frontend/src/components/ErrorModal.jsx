@@ -158,8 +158,8 @@ const ErrorModal = ({ error, onClose }) => {
                     fontFamily: 'inherit',
                   }}
                   onMouseOver={e => {
-                    e.currentTarget.style.background = 'rgba(60,45,20,0.16)';
-                    e.currentTarget.style.color = '#e0e0e0';
+                    e.currentTarget.style.background = 'rgba(60,45,20,0.14)';
+                    e.currentTarget.style.color = '#2A2018';
                   }}
                   onMouseOut={e => {
                     e.currentTarget.style.background = 'rgba(60,45,20,0.06)';

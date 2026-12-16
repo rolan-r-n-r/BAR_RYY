@@ -98,7 +98,7 @@
         "Brute Force Protection",
         "Two-Factor Authentication (2FA)",
         "QR Code Sharing",
-        "Secure File Deletion (3-pass overwrite)",
+        "Cryptographic File Deletion",
         "Client and Server Storage Modes",
         "Burn Chat — Ephemeral E2E Encrypted Messaging",
         "Real-Time WebSocket Chat",
@@ -134,7 +134,7 @@
           "name": "How does BAR ensure file security?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "BAR uses AES-256 encryption, zero-knowledge architecture, password protection with PBKDF2 key derivation (100,000 iterations), HMAC-SHA256 tamper detection, and brute force protection with progressive delays and automatic lockouts."
+            "text": "BAR uses AES-256 encryption, zero-knowledge architecture, password protection with PBKDF2 key derivation (600,000 iterations), HMAC-SHA256 tamper detection, and brute force protection with progressive delays and automatic lockouts."
           }
         },
         {
@@ -142,7 +142,7 @@
           "name": "Can I set files to self-destruct after viewing?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. With BAR's server-side storage mode you can set view limits (e.g., self-destruct after 1 view) and time-based expiry. Files are securely deleted from the server with a 3-pass overwrite once limits are reached."
+            "text": "Yes. With BAR's server-side storage mode you can set view limits (e.g., self-destruct after 1 view) and time-based expiry. Files are permanently deleted from the server once limits are reached."
           }
         },
         {
@@ -185,7 +185,7 @@
           "@type": "HowToStep",
           "position": 1,
           "name": "Upload Your File",
-          "text": "Drag and drop your file or click to browse. BAR supports files up to 100MB."
+          "text": "Drag and drop your file or click to browse. BAR supports verified files up to 50MB."
         },
         {
           "@type": "HowToStep",

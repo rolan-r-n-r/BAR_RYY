@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useId } from 'react';
 import {
   Eye, Clock, Lock, Webhook, Server, Download,
   RefreshCw, Mail, Check, X, Plus, Users, ChevronDown,
@@ -218,8 +218,10 @@ function Stepper({ value, min, max, onChange, unit }) {
    - Toggle track uses CSS classes from index.css
 ───────────────────────────────────────────────────────────── */
 function ToggleRow({ checked, onChange, label, description }) {
+  const inputId = useId();
+
   return (
-    <label className="toggle-row">
+    <label htmlFor={inputId} className="toggle-row">
       {/* Text content */}
       <div style={{ flex: 1, minWidth: 0 }}>
         <p
@@ -246,16 +248,17 @@ function ToggleRow({ checked, onChange, label, description }) {
         </p>
       </div>
 
-      {/* Toggle switch — uses CSS class from index.css */}
-      <label className="toggle-switch" style={{ flexShrink: 0 }}>
+      {/* Toggle switch — span avoids invalid nested <label> elements */}
+      <span className="toggle-switch" style={{ flexShrink: 0 }}>
         <input
+          id={inputId}
           type="checkbox"
           checked={checked}
           onChange={onChange}
           style={{ position: 'absolute', opacity: 0, width: 0, height: 0 }}
         />
         <span className="toggle-track" />
-      </label>
+      </span>
     </label>
   );
 }
@@ -459,10 +462,12 @@ function OtpEmailManager({ emails, onChange }) {
    REFRESH MODE CARD
    Compact version of ModeCard for the refresh-control section.
 ───────────────────────────────────────────────────────────── */
-function RefreshCard({ isActive, icon: Icon, label, sub, onClick }) {
+function RefreshCard({ isActive, icon: Icon, label, sub, onClick, disabled = false }) {
   return (
     <button
+      type="button"
       onClick={onClick}
+      disabled={disabled}
       aria-pressed={isActive}
       style={{
         flex: 1,
@@ -470,7 +475,8 @@ function RefreshCard({ isActive, icon: Icon, label, sub, onClick }) {
         borderRadius: '0.5rem',
         border: isActive ? `1px solid ${T.goldBorder}` : `1px solid ${T.border}`,
         background: isActive ? T.goldDim : 'rgba(60,45,20,0.04)',
-        cursor: 'pointer', textAlign: 'left',
+        cursor: disabled ? 'not-allowed' : 'pointer', textAlign: 'left',
+        opacity: disabled ? 0.5 : 1,
         transition: 'all 0.18s ease',
         minWidth: 0,
       }}
@@ -508,16 +514,43 @@ function RefreshCard({ isActive, icon: Icon, label, sub, onClick }) {
    RULES PANEL — main component
    All security rule controls for a BAR container.
 ───────────────────────────────────────────────────────────── */
+const MAX_EXPIRY_MINUTES = 43200; // 30 days (matches backend SealRequest)
+const EXPIRY_MULTIPLIERS = { minutes: 1, hours: 60, days: 1440 };
+
+export function validatePasswordInput(pw) {
+  if (!pw) return null;
+  if (pw.length < 8) return 'Password must be at least 8 characters long';
+  if (pw.length > 128) return 'Password is too long (max 128 characters)';
+  const classes = [
+    /[a-z]/.test(pw),
+    /[A-Z]/.test(pw),
+    /\d/.test(pw),
+    /[!@#$%^&*(),.?":{}|<>]/.test(pw),
+  ].filter(Boolean).length;
+  if (classes < 2) {
+    return 'Use at least 2 of: lowercase, uppercase, digit, special character';
+  }
+  return null;
+}
+
 const RulesPanel = ({ rules, onRulesChange }) => {
+  const [expiryCapped, setExpiryCapped] = useState(false);
   const set = (patch) => onRulesChange({ ...rules, ...patch });
 
   const handleExpiryChange = (value, unit) => {
-    const multipliers = { minutes: 1, hours: 60, days: 1440 };
-    const minutes     = parseInt(value) * multipliers[unit] || 0;
-    set({ expiryMinutes: minutes, expiryUnit: unit, expiryValue: value });
+    const mult = EXPIRY_MULTIPLIERS[unit] || 1;
+    const rawNumeric = Math.max(0, parseInt(value, 10) || 0);
+    const rawMinutes = rawNumeric * mult;
+    const clampedMinutes = Math.min(MAX_EXPIRY_MINUTES, rawMinutes);
+    const maxForUnit = Math.floor(MAX_EXPIRY_MINUTES / mult);
+    const clampedValue = Math.min(maxForUnit, rawNumeric);
+    setExpiryCapped(rawMinutes > MAX_EXPIRY_MINUTES);
+    set({ expiryMinutes: clampedMinutes, expiryUnit: unit, expiryValue: clampedValue });
   };
 
-  const isViewThreshold = (rules.viewRefreshMinutes || 0) > 0 || !(rules.autoRefreshSeconds || 0);
+  const singleViewBurn = (rules.maxViews || 1) <= 1;
+  const isViewThreshold = !singleViewBurn && ((rules.viewRefreshMinutes || 0) > 0 || !(rules.autoRefreshSeconds || 0));
+  const passwordError = validatePasswordInput(rules.password || '');
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
@@ -555,8 +588,8 @@ const RulesPanel = ({ rules, onRulesChange }) => {
           <SectionLabel icon={Eye}>Self-Destruct Limit</SectionLabel>
           <Stepper
             value={rules.maxViews}
-            min={1} max={10} unit="view"
-            onChange={v => set({ maxViews: v })}
+            min={1} max={100} unit="view"
+            onChange={v => set({ maxViews: v, ...(v <= 1 ? { viewRefreshMinutes: 0 } : {}) })}
           />
         </div>
       ) : (
@@ -591,7 +624,7 @@ const RulesPanel = ({ rules, onRulesChange }) => {
         <SectionLabel icon={Clock}>Auto-Expiration</SectionLabel>
         <div style={{ display: 'flex', gap: '0.5rem', minWidth: 0 }}>
           <input
-            type="number" min="0"
+            type="number" min="0" max={Math.floor(MAX_EXPIRY_MINUTES / (EXPIRY_MULTIPLIERS[rules.expiryUnit || 'minutes'] || 1))}
             value={rules.expiryValue || 0}
             onChange={e => handleExpiryChange(e.target.value, rules.expiryUnit || 'minutes')}
             className="input-field"
@@ -611,6 +644,18 @@ const RulesPanel = ({ rules, onRulesChange }) => {
             <option value="days">Days</option>
           </select>
         </div>
+        {expiryCapped && (
+          <p
+            role="status"
+            style={{
+              fontSize: '0.75rem',
+              color: T.gold,
+              marginTop: '0.375rem',
+            }}
+          >
+            Capped at maximum expiration of 30 days (43,200 minutes)
+          </p>
+        )}
         {(rules.expiryMinutes || 0) === 0 && (
           <p
             style={{
@@ -639,23 +684,30 @@ const RulesPanel = ({ rules, onRulesChange }) => {
                 isActive={isViewThreshold}
                 icon={Clock}
                 label="View Threshold"
-                sub="Prevents rapid refresh"
-                onClick={() => set({ viewRefreshMinutes: rules.viewRefreshMinutes || 5, autoRefreshSeconds: 0 })}
+                sub={singleViewBurn ? 'Requires Max Views > 1' : 'Prevents rapid refresh'}
+                disabled={singleViewBurn}
+                onClick={() => { if (!singleViewBurn) set({ viewRefreshMinutes: rules.viewRefreshMinutes || 5, autoRefreshSeconds: 0 }); }}
               />
               <RefreshCard
                 isActive={!isViewThreshold}
                 icon={RefreshCw}
                 label="Auto-Refresh"
-                sub="Forces page reload"
+                sub="Hides preview after delay"
                 onClick={() => set({ viewRefreshMinutes: 0, autoRefreshSeconds: rules.autoRefreshSeconds || 30 })}
               />
             </div>
+
+            {singleViewBurn && (
+              <p style={{ fontSize: '0.75rem', color: T.textTertiary, marginBottom: '0.5rem' }}>
+                View threshold only applies when Max Views &gt; 1 (1-view files burn immediately).
+              </p>
+            )}
 
             {/* Conditional selector */}
             {isViewThreshold ? (
               <select
                 value={rules.viewRefreshMinutes || 0}
-                onChange={e => set({ viewRefreshMinutes: parseInt(e.target.value), autoRefreshSeconds: 0 })}
+                onChange={e => set({ viewRefreshMinutes: parseInt(e.target.value, 10), autoRefreshSeconds: 0 })}
                 className="input-field"
                 aria-label="View threshold duration"
               >
@@ -669,10 +721,11 @@ const RulesPanel = ({ rules, onRulesChange }) => {
             ) : (
               <select
                 value={rules.autoRefreshSeconds || 0}
-                onChange={e => set({ viewRefreshMinutes: 0, autoRefreshSeconds: parseInt(e.target.value) })}
+                onChange={e => set({ viewRefreshMinutes: 0, autoRefreshSeconds: parseInt(e.target.value, 10) })}
                 className="input-field"
                 aria-label="Auto-refresh interval"
               >
+                <option value="0">Disabled (manual close)</option>
                 <option value="10">10 seconds (strict)</option>
                 <option value="30">30 seconds (recommended)</option>
                 <option value="60">1 minute</option>
@@ -695,11 +748,25 @@ const RulesPanel = ({ rules, onRulesChange }) => {
           type="password"
           value={rules.password || ''}
           onChange={e => set({ password: e.target.value })}
+          maxLength={128}
           className="input-field"
           placeholder="Leave blank for no password"
           autoComplete="new-password"
           aria-label="Container password"
+          aria-invalid={Boolean(passwordError)}
         />
+        {passwordError && (
+          <p
+            role="alert"
+            style={{
+              fontSize: '0.75rem',
+              color: T.red,
+              marginTop: '0.375rem',
+            }}
+          >
+            {passwordError}
+          </p>
+        )}
       </div>
 
       {/* ══════════════════════════════════════════

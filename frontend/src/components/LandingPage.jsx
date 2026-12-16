@@ -94,7 +94,7 @@ const BURN_CHAT_FEATURES = [
     icon:        Shield,
     accentColor: "#2C4A6E",
     title:       "Key Fingerprint",
-    description: "A 6-char session code lets participants verify the encryption key out-of-band. Mismatched codes mean compromised sessions.",
+    description: "A 16-char session code lets participants verify the encryption key out-of-band. Mismatched codes mean compromised sessions.",
   },
 ];
 

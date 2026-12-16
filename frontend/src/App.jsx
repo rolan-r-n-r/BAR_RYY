@@ -22,8 +22,7 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import FileUpload from "./components/FileUpload";
-import RulesPanel from "./components/RulesPanel";
-import ContainerAnimation from "./components/ContainerAnimation";
+import RulesPanel, { validatePasswordInput } from "./components/RulesPanel";
 import SharePage from "./components/SharePage";
 import AnalyticsDashboard from "./components/AnalyticsDashboard";
 import Toast from "./components/Toast";
@@ -35,6 +34,7 @@ import ErrorModal from "./components/ErrorModal";
 import BurnChatPage from "./components/BurnChatPage";
 import BurnChatLandingPage from "./components/BurnChatLandingPage";
 import DynamicQRCode from "./components/DynamicQRCode";
+import { copyToClipboard } from "./utils/clipboard";
 
 /* ─────────────────────────────────────────────────────────────
    CONSTANTS
@@ -601,7 +601,10 @@ function ResultCard({ barResult, onDownload, onAnalytics, onReset, showToast }) 
                     }}
                   />
                   <button
-                    onClick={() => { navigator.clipboard.writeText(shareUrl); showToast("Link copied!", "success"); }}
+                    onClick={async () => {
+                      const ok = await copyToClipboard(shareUrl);
+                      showToast(ok ? "Link copied!" : "Copy failed — please copy manually", ok ? "success" : "error");
+                    }}
                     aria-label="Copy share link"
                     style={{
                       flexShrink: 0,
@@ -752,6 +755,26 @@ function ResultCard({ barResult, onDownload, onAnalytics, onReset, showToast }) 
    MAIN APP
    The core encrypt/seal interface.
 ───────────────────────────────────────────────────────────── */
+export async function decodeBase64ToBlob(base64, mimeType = "application/octet-stream") {
+  if (typeof Uint8Array.fromBase64 === "function") {
+    return new Blob([Uint8Array.fromBase64(base64)], { type: mimeType });
+  }
+  const clean = base64.replace(/\s+/g, "");
+  // Chunk length must be a multiple of 4 so atob() never splits a base64 quantum.
+  const CHUNK_CHARS = 196_608;
+  const parts = [];
+  for (let offset = 0; offset < clean.length; offset += CHUNK_CHARS) {
+    const binary = atob(clean.slice(offset, offset + CHUNK_CHARS));
+    const chunk = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) chunk[i] = binary.charCodeAt(i);
+    parts.push(chunk);
+    if (offset + CHUNK_CHARS < clean.length) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+  return new Blob(parts, { type: mimeType });
+}
+
 function MainApp() {
   const [uploadedFile, setUploadedFile]     = useState(null);
   const [fileInfo, setFileInfo]             = useState(null);
@@ -778,6 +801,8 @@ function MainApp() {
   const [error, setError]                   = useState(null);
 
   const showToast = (message, type = "success") => setToast({ message, type });
+
+  const passwordError = validatePasswordInput(rules.password || "");
 
   /* ── File upload ── */
   const handleFileSelect = async (file) => {
@@ -809,9 +834,9 @@ function MainApp() {
   /* ── Seal container ── */
   const handleSealContainer = async () => {
     if (!fileInfo) { setError("No file uploaded"); return; }
+    if (passwordError) { setError(passwordError); return; }
     setIsSealing(true); setError(null);
     try {
-      await new Promise(r => setTimeout(r, 1800));
       const sealData = {
         temp_filename:        fileInfo.temp_filename,
         max_views:            rules.maxViews,
@@ -841,18 +866,14 @@ function MainApp() {
   };
 
   /* ── Download .BAR ── */
-  const handleDownloadBar = () => {
-    if (barResult?.bar_data) {
-      const binaryString = atob(barResult.bar_data);
-      const bytes = new Uint8Array(binaryString.length);
-      for (let i = 0; i < binaryString.length; i++) bytes[i] = binaryString.charCodeAt(i);
-      const blob = new Blob([bytes], { type: "application/octet-stream" });
-      const url  = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url; link.download = barResult.bar_filename;
-      document.body.appendChild(link); link.click();
-      document.body.removeChild(link); URL.revokeObjectURL(url);
-    }
+  const handleDownloadBar = async () => {
+    if (!barResult?.bar_data) return;
+    const blob = await decodeBase64ToBlob(barResult.bar_data, "application/octet-stream");
+    const url  = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url; link.download = barResult.bar_filename;
+    document.body.appendChild(link); link.click();
+    document.body.removeChild(link); URL.revokeObjectURL(url);
   };
 
   /* ── Reset ── */
@@ -1003,7 +1024,7 @@ function MainApp() {
                           color: T.textTertiary,
                         }}
                       >
-                        Any type
+                        Max 50MB
                       </span>
                     </CardHeader>
                     <div style={{ padding: "1.125rem", flex: 1, display: "flex", flexDirection: "column" }}>
@@ -1063,7 +1084,7 @@ function MainApp() {
                   </div>
                   <SealButton
                     onClick={handleSealContainer}
-                    disabled={isSealing || !uploadedFile}
+                    disabled={isSealing || !uploadedFile || Boolean(passwordError)}
                     isSealing={isSealing}
                   />
                 </div>

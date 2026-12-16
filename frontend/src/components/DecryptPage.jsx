@@ -3,7 +3,6 @@ import axios from '../config/axios';
 import { Lock, Unlock, AlertCircle, Upload } from 'lucide-react';
 import FileViewer from './FileViewer';
 import Toast from './Toast';
-import BurningAnimation from './BurningAnimation';
 
 /* ─────────────────────────────────────────────────────────────
    DESIGN TOKENS — consistent with index.css :root
@@ -59,7 +58,6 @@ const DecryptPage = ({ onBack }) => {
   const [previewUrl, setPreviewUrl]     = useState(null);
   const fileInputRef                    = useRef(null);
   const [toast, setToast]               = useState(null);
-  const [showBurning, setShowBurning]   = useState(false);
 
   const showToast = (message, type = 'success') => setToast({ message, type });
 
@@ -225,8 +223,6 @@ const DecryptPage = ({ onBack }) => {
 
       const viewOnly      = response.headers['x-bar-view-only'] === 'true';
       const fileName      = response.headers['x-bar-filename'];
-      const viewsRemaining = response.headers['x-bar-views-remaining'];
-      const shouldDestroy = response.headers['x-bar-should-destroy'] === 'true';
 
       let metadataObj = metadata;
       const metadataJson = response.headers['x-bar-metadata'];
@@ -286,15 +282,6 @@ const DecryptPage = ({ onBack }) => {
 
   return (
     <>
-      {showBurning && (
-        <BurningAnimation
-          onComplete={() => {
-            setShowBurning(false);
-            showToast('⚠️ File destroyed! Do NOT use this .bar file again.', 'error');
-          }}
-        />
-      )}
-
       {toast && (
         <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />
       )}
@@ -514,8 +501,8 @@ const DecryptPage = ({ onBack }) => {
                 {/* Created */}
                 <MetaRow
                   label="Created"
-                  value={new Date(metadata.created_at).toLocaleString('en-IN', {
-                    timeZone: 'Asia/Kolkata', dateStyle: 'short', timeStyle: 'short',
+                  value={new Date(metadata.created_at).toLocaleString(undefined, {
+                    dateStyle: 'short', timeStyle: 'short',
                   })}
                 />
 
@@ -523,8 +510,8 @@ const DecryptPage = ({ onBack }) => {
                 {metadata.expires_at && (
                   <MetaRow
                     label="Expires"
-                    value={new Date(metadata.expires_at).toLocaleString('en-IN', {
-                      timeZone: 'Asia/Kolkata', dateStyle: 'short', timeStyle: 'short',
+                    value={new Date(metadata.expires_at).toLocaleString(undefined, {
+                      dateStyle: 'short', timeStyle: 'short',
                     })}
                   />
                 )}
@@ -651,7 +638,7 @@ const DecryptPage = ({ onBack }) => {
               }}
             >
               <p style={{ fontSize: '0.875rem', color: 'rgba(180,121,30,0.85)' }}>
-                <strong>Note:</strong> Decrypting counts as a view and may trigger self-destruct.
+                <strong>Note:</strong> Uploaded .bar files are decrypted statelessly without enforcing server view limits.
               </p>
             </div>
           ) : metadata ? (
@@ -688,7 +675,7 @@ function MetaRow({ label, value }) {
       <span
         style={{
           fontSize: '0.875rem',          /* raised: metadata values now at 14px */
-          color: '#e0e0e0',
+          color: T.textPrimary,
           textAlign: 'right',
           minWidth: 0,
         }}

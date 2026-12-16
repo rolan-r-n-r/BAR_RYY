@@ -163,7 +163,7 @@ const FileUpload = ({ onFileSelect, uploadedFile, onRemove, filePreview, onError
             marginBottom: validationError ? '1rem' : '1.5rem', letterSpacing: '-0.01em',
           }}
         >
-          Any file type supported
+          Supported documents, media &amp; archives (max 50MB)
         </p>
 
         {/* Validation error alert */}

@@ -8,7 +8,7 @@ describe('FileUpload Component', () => {
     render(<FileUpload onFileSelect={vi.fn()} uploadedFile={null} />);
 
     expect(screen.getByText(/Drop file or click to browse/i)).toBeInTheDocument();
-    expect(screen.getByText(/Any file type supported/i)).toBeInTheDocument();
+    expect(screen.getByText(/Supported documents, media & archives \(max 50MB\)/i)).toBeInTheDocument();
     expect(screen.getByText('Images')).toBeInTheDocument();
     expect(screen.getByText('PDF')).toBeInTheDocument();
     expect(screen.getByText('Docs')).toBeInTheDocument();
@@ -139,5 +139,36 @@ describe('FileUpload Component', () => {
     // 4. Select the exact same file again
     fireEvent.change(newInput, { target: { files: [file] } });
     await waitFor(() => expect(handleFileSelect).toHaveBeenCalledTimes(2));
+  });
+
+  it('decodes base64 downloads without fetch(data:) CSP violation when fromBase64 is unavailable (POST-IMPL-002)', async () => {
+    const { decodeBase64ToBlob } = await import('../App');
+    const origFromBase64 = Uint8Array.fromBase64;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      Object.defineProperty(Uint8Array, 'fromBase64', { value: undefined, configurable: true });
+      // Multi-chunk (>196,608 base64 chars) payload to exercise chunked decoding + event-loop yield
+      const raw = new Uint8Array(150_000);
+      for (let i = 0; i < raw.length; i++) raw[i] = i & 0xff;
+      let bin = '';
+      for (let i = 0; i < raw.length; i++) bin += String.fromCharCode(raw[i]);
+      const b64 = btoa(bin);
+
+      const blob = await decodeBase64ToBlob(b64);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(blob.size).toBe(raw.length);
+      const ab = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsArrayBuffer(blob);
+      });
+      const buf = new Uint8Array(ab);
+      expect(buf[0]).toBe(0);
+      expect(buf[raw.length - 1]).toBe((raw.length - 1) & 0xff);
+    } finally {
+      Object.defineProperty(Uint8Array, 'fromBase64', { value: origFromBase64, configurable: true });
+      fetchSpy.mockRestore();
+    }
   });
 });
