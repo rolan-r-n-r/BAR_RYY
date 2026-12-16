@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import axios from '../config/axios';
 import { Download, AlertCircle, FileCheck, Mail, Shield, ChevronDown } from 'lucide-react';
 import ContentProtection from './ContentProtection';
@@ -82,6 +82,7 @@ const SharePage = ({ token }) => {
   const [isLoading, setIsLoading]             = useState(false);
   const [error, setError]                     = useState(null);
   const [fileData, setFileData]               = useState(null);
+  const [textContent, setTextContent]         = useState(null);
   const [fileName, setFileName]               = useState(null);
   const [isViewOnly, setIsViewOnly]           = useState(false);
   const [viewsRemaining, setViewsRemaining]   = useState(null);
@@ -99,6 +100,23 @@ const SharePage = ({ token }) => {
   const [loadingProgress, setLoadingProgress] = useState(0);
   const [estimatedTime, setEstimatedTime]     = useState(null);
   const [requestStartTime, setRequestStartTime] = useState(null);
+
+  const inFlightRef   = useRef(false);
+  const stageTimerRef = useRef(null);
+  const refreshTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      clearTimeout(stageTimerRef.current);
+      clearTimeout(refreshTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (fileData && fileData.startsWith('blob:')) {
+      return () => URL.revokeObjectURL(fileData);
+    }
+  }, [fileData]);
 
   const EMAIL_RE = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
 
@@ -132,6 +150,9 @@ const SharePage = ({ token }) => {
     try {
       const formData = new FormData();
       formData.append('otp_code', otpCode);
+      if (recipientEmail && recipientEmail.trim()) {
+        formData.append('email', recipientEmail.trim());
+      }
       const res = await axios.post(`/verify-otp/${token}`, formData);
       const sessionToken = res.data?.otp_token || null;
       if (sessionToken) {
@@ -150,6 +171,10 @@ const SharePage = ({ token }) => {
 
   /* ── File download ── */
   const handleDownload = async (explicitOtpToken = null) => {
+    inFlightRef.current = true;
+    clearTimeout(stageTimerRef.current);
+    clearTimeout(refreshTimerRef.current);
+
     setIsLoading(true); setError(null); setSuccessMessage(null);
     setLoadingStage('connecting'); setLoadingProgress(0);
     const startTime = Date.now();
@@ -162,8 +187,11 @@ const SharePage = ({ token }) => {
     }
 
     try {
-      setTimeout(() => {
-        if (loadingStage !== null) { setLoadingStage('authenticating'); setLoadingProgress(25); }
+      stageTimerRef.current = setTimeout(() => {
+        if (inFlightRef.current) {
+          setLoadingStage('authenticating');
+          setLoadingProgress(25);
+        }
       }, 300);
 
       const response = await axios.post(
@@ -175,10 +203,10 @@ const SharePage = ({ token }) => {
         { responseType: 'arraybuffer', headers }
       );
 
+      clearTimeout(stageTimerRef.current);
       const responseTime = (Date.now() - startTime) / 1000;
       if (responseTime > 3) setEstimatedTime(15);
 
-      setLoadingStage('decrypting');  setLoadingProgress(50);
       setLoadingStage('rendering');   setLoadingProgress(75);
 
       const retrievedFileName      = response.headers['x-bar-filename'];
@@ -192,9 +220,16 @@ const SharePage = ({ token }) => {
       setLoadingProgress(100);
 
       if (viewOnly) {
-        const contentType = response.headers['content-type'] || 'application/octet-stream';
-        const fileBlob    = new Blob([response.data], { type: contentType });
-        setFileData(URL.createObjectURL(fileBlob));
+        const isTextPreview = retrievedFileName && /\.(txt|md|json|xml|csv)$/i.test(retrievedFileName);
+        if (isTextPreview) {
+          setTextContent(new TextDecoder().decode(response.data));
+          setFileData('text-preview');
+        } else {
+          setTextContent(null);
+          const contentType = response.headers['content-type'] || 'application/octet-stream';
+          const fileBlob    = new Blob([response.data], { type: contentType });
+          setFileData(URL.createObjectURL(fileBlob));
+        }
         setSuccessMessage(`File loaded successfully. ${retrievedViewsRemaining} view(s) remaining.`);
       } else {
         const blob        = new Blob([response.data], { type: 'application/octet-stream' });
@@ -210,9 +245,17 @@ const SharePage = ({ token }) => {
         }
       }
 
-      const autoRefreshSeconds = parseInt(response.headers['x-bar-auto-refresh-seconds'] || '0');
+      const autoRefreshSeconds = parseInt(response.headers['x-bar-auto-refresh-seconds'] || '0', 10);
       if (autoRefreshSeconds > 0) {
-        setTimeout(() => window.location.reload(), autoRefreshSeconds * 1000);
+        clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = setTimeout(() => {
+          setFileData(null);
+          setTextContent(null);
+          setSuccessMessage(null);
+          if (shouldDestroy) {
+            setShowBurning(true);
+          }
+        }, autoRefreshSeconds * 1000);
       }
 
     } catch (err) {
@@ -253,6 +296,8 @@ const SharePage = ({ token }) => {
       }
       setError(errorMsg);
     } finally {
+      inFlightRef.current = false;
+      clearTimeout(stageTimerRef.current);
       setIsLoading(false);
       setLoadingStage(null); setLoadingProgress(0); setEstimatedTime(null);
     }
@@ -730,10 +775,17 @@ const SharePage = ({ token }) => {
                             style={{ width: '100%', height: '24rem', borderRadius: '0.5rem', border: `1px solid ${T.border}` }}
                           />
                         ) : fileName.match(/\.(txt|md|json|xml|csv)$/i) ? (
-                          <iframe
-                            src={fileData} title={fileName}
-                            style={{ width: '100%', height: '24rem', background: '#fff', borderRadius: '0.5rem' }}
-                          />
+                          <pre
+                            style={{
+                              width: '100%', height: '24rem', overflow: 'auto', margin: 0,
+                              padding: '1rem', background: '#fff', color: '#2A2018',
+                              borderRadius: '0.5rem', border: `1px solid ${T.border}`,
+                              fontFamily: 'JetBrains Mono, monospace', fontSize: '0.8125rem',
+                              whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+                            }}
+                          >
+                            {textContent ?? ''}
+                          </pre>
                         ) : (
                           /* Cannot preview — improved empty state */
                           <div
