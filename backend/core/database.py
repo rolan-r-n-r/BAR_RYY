@@ -24,8 +24,15 @@ from core.config import settings, resolve_sqlite_db_path
 
 _logger = logging.getLogger(__name__)
 
+def normalize_database_url(url: str) -> str:
+    """Normalize legacy postgres:// URIs to postgresql:// for asyncpg compatibility."""
+    if url.startswith("postgres://"):
+        return "postgresql://" + url[len("postgres://"):]
+    return url
+
+
 # Database configuration
-DATABASE_URL = settings.database_url
+DATABASE_URL = normalize_database_url(settings.database_url)
 IS_POSTGRES = DATABASE_URL.startswith("postgresql://")
 
 # For production PostgreSQL (Render/cloud), we'll need asyncpg
@@ -563,10 +570,7 @@ class Database:
     
     async def _init_postgres(self):
         """Initialize PostgreSQL database"""
-        # Parse DATABASE_URL for asyncpg
         # Supabase uses pgBouncer which requires statement_cache_size=0
-        db_url = DATABASE_URL.replace("postgresql://", "")
-        
         try:
             # Disable statement cache for pgBouncer compatibility
             self.pool = await asyncpg.create_pool(
@@ -840,7 +844,7 @@ class Database:
                     await db.commit()
             
             return True
-        except Exception as e:
+        except Exception:
             _logger.exception("Failed to create file record")
             return False
     
@@ -867,7 +871,7 @@ class Database:
                             return _normalise_file_record(dict(row))
 
             return None
-        except Exception as e:
+        except Exception:
             _logger.exception("Failed to get file record for token=%s", token)
             return None
     
@@ -914,7 +918,7 @@ class Database:
                     """, (token, session_fingerprint, cutoff.isoformat())) as cursor:
                         row = await cursor.fetchone()
                         return dict(row) if row else None
-        except Exception as e:
+        except Exception:
             _logger.exception("Failed to get recent access for token=%s", token)
             return None
     
@@ -1080,7 +1084,7 @@ class Database:
                             return True, 0, False, False, True
                         # Deduped — return current counts without incrementing
                         views_remaining = max(0, max_views - current_views)
-                        should_destroy = current_views >= max_views
+                        should_destroy = max_views > 0 and current_views >= max_views
                         limit_hit = should_destroy
                         return True, views_remaining, should_destroy, False, limit_hit
 
@@ -1138,9 +1142,9 @@ class Database:
                                 await db.execute("COMMIT")
                                 return True, 0, False, False, True
 
-                        # 3. Read current state
+                        # 3. Read current state (including destroyed flag for dedup parity with PostgreSQL)
                         async with db.execute(
-                            "SELECT current_views, max_views FROM bar_files WHERE token = ?",
+                            "SELECT current_views, max_views, destroyed FROM bar_files WHERE token = ?",
                             (token,)
                         ) as cur:
                             row = await cur.fetchone()
@@ -1149,7 +1153,10 @@ class Database:
                             await db.execute("ROLLBACK")
                             return False, 0, False, False, False
 
-                        current_views, max_views = row
+                        current_views, max_views, is_destroyed = row
+                        limit_hit = (not is_new_view) and (
+                            bool(is_destroyed) or (max_views > 0 and current_views >= max_views)
+                        )
 
                         # 4. Insert access log (inside same txn)
                         if ACCESS_LOG_MAX_ROWS <= 0 or await self._access_log_count(db, token) < ACCESS_LOG_MAX_ROWS:
@@ -1161,7 +1168,7 @@ class Database:
                                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """, (token, now_iso, ip_address, user_agent,
                                   country, city, device_type,
-                                  session_fingerprint, int(is_new_view)))
+                                  session_fingerprint, int(is_new_view and not limit_hit)))
 
                         await db.execute("COMMIT")
                     except Exception:
@@ -1169,15 +1176,15 @@ class Database:
                         raise
 
             views_remaining = max(0, max_views - current_views)
-            should_destroy  = current_views >= max_views
+            should_destroy  = max_views > 0 and current_views >= max_views
 
             # bar_files.destroyed is already atomically updated to 1 (or TRUE)
             # in the guarded UPDATE statement above when current_views reaches
             # max_views, eliminating any TOCTOU race window between view
             # increment and destruction without needing a secondary transaction.
-            return True, views_remaining, should_destroy, is_new_view, False
+            return True, views_remaining, should_destroy, is_new_view, limit_hit
 
-        except Exception as e:
+        except Exception:
             _logger.exception("Failed in atomic_try_increment_view_count for token=%s", token)
             return False, 0, False, False, False
 
@@ -1224,16 +1231,18 @@ class Database:
         since this method is only used by the cleanup service.
         """
         try:
-            now = datetime.now(timezone.utc).isoformat()
-            
+            now_utc = datetime.now(timezone.utc)
+            now_iso_z = now_utc.isoformat().replace("+00:00", "Z")
+            now_utc_naive = now_utc.replace(tzinfo=None)
+
             if self.is_postgres:
                 async with self.pool.acquire() as conn:
                     rows = await conn.fetch("""
                         SELECT token, file_path, filename FROM bar_files 
                         WHERE expires_at IS NOT NULL 
-                        AND expires_at < NOW()
+                        AND expires_at < $1
                         AND destroyed = FALSE
-                    """)
+                    """, now_utc_naive)
                     return [dict(row) for row in rows]
             else:
                 async with self._sqlite() as db:
@@ -1241,9 +1250,9 @@ class Database:
                     async with db.execute("""
                         SELECT token, file_path, filename FROM bar_files 
                         WHERE expires_at IS NOT NULL 
-                        AND expires_at < ?
+                        AND julianday(expires_at) < julianday(?)
                         AND destroyed = 0
-                    """, (now,)) as cursor:
+                    """, (now_iso_z,)) as cursor:
                         rows = await cursor.fetchall()
                         return [dict(row) for row in rows]
             
@@ -1908,7 +1917,7 @@ class Database:
                 },
             }
 
-        except Exception as e:
+        except Exception:
             _logger.exception("Failed to get analytics for token=%s", token)
             raise
     

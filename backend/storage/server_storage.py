@@ -17,6 +17,7 @@ Now with database backing, view limits survive server restarts!
 
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple
+from storage import parse_utc_datetime
 
 
 def create_server_metadata(
@@ -81,10 +82,7 @@ def validate_server_access(
     
     # First, let's check if this file has expired
     if metadata.get("expires_at"):
-        expires_at_str = metadata["expires_at"]
-        if expires_at_str.endswith('Z'):
-            expires_at_str = expires_at_str[:-1] + '+00:00'  # Convert Z to +00:00
-        expires_at = datetime.fromisoformat(expires_at_str)
+        expires_at = parse_utc_datetime(metadata["expires_at"])
         if datetime.now(timezone.utc) > expires_at:
             errors.append("File has expired")  # Time's up!
     

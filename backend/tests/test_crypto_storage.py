@@ -153,3 +153,41 @@ def test_update_bar_view_count_happy_path_and_tamper():
 
     with pytest.raises(crypto_utils.TamperDetectedException):
         crypto_utils.update_bar_view_count(tampered_bytes, key)
+
+
+def test_storage_validators_handle_datetime_and_naive_iso_strings():
+    """CQ-002: Both client and server storage validators parse naive strings, Z timestamps, and datetime objects."""
+    from datetime import datetime, timedelta, timezone
+    from storage import client_storage, server_storage
+
+    past_naive = (datetime.now(timezone.utc) - timedelta(minutes=5)).replace(tzinfo=None)
+    future_naive = (datetime.now(timezone.utc) + timedelta(minutes=5)).replace(tzinfo=None)
+
+    for exp_val, expected_ok in [
+        (past_naive, False),
+        (past_naive.isoformat(), False),
+        (past_naive.isoformat() + "Z", False),
+        (future_naive, True),
+        (future_naive.isoformat(), True),
+        (future_naive.isoformat() + "Z", True),
+    ]:
+        ok_srv, _ = server_storage.validate_server_access(
+            {"expires_at": exp_val, "max_views": 3, "current_views": 0}, skip_password_check=True
+        )
+        ok_cli, _ = client_storage.validate_client_access({"expires_at": exp_val})
+        assert ok_srv is expected_ok
+        assert ok_cli is expected_ok
+
+
+def test_security_rate_limits_registry_covers_routes():
+    """CQ-003: RATE_LIMITS covers every HTTP endpoint that invokes check_rate_limit."""
+    from core import security
+
+    expected_keys = {
+        "/upload", "/seal", "/download/", "/info/",
+        "/decrypt/", "/decrypt-upload",
+        "/request-otp/", "/verify-otp/", "/share/", "/analytics/",
+        "/chat/create", "/chat/*/info",
+    }
+    assert expected_keys.issubset(set(security.RATE_LIMITS.keys()))
+    assert all(isinstance(v, int) and v > 0 for v in security.RATE_LIMITS.values())

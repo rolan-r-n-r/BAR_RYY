@@ -14,6 +14,7 @@ That's about it for client-side files!
 
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple
+from storage import parse_utc_datetime
 
 
 def create_client_metadata(
@@ -70,18 +71,7 @@ def validate_client_access(metadata: dict, password: Optional[str] = None) -> Tu
     
     # Hey, did this file expire? Let's check!
     if metadata.get("expires_at"):
-        expires_at_str = metadata["expires_at"]
-        if isinstance(expires_at_str, str):
-            if expires_at_str.endswith('Z'):
-                expires_at_str = expires_at_str[:-1] + '+00:00'
-            expires_at = datetime.fromisoformat(expires_at_str)
-            if expires_at.tzinfo is None:
-                expires_at = expires_at.replace(tzinfo=timezone.utc)
-        else:
-            expires_at = expires_at_str
-            if expires_at.tzinfo is None:
-                expires_at = expires_at.replace(tzinfo=timezone.utc)
-
+        expires_at = parse_utc_datetime(metadata["expires_at"])
         if datetime.now(timezone.utc) > expires_at:
             errors.append("File has expired")  # Too late, buddy!
     
