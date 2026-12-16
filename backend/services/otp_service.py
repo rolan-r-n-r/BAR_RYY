@@ -79,6 +79,15 @@ def _get_brevo_credentials() -> tuple[str, str, str]:
     return api_key, from_email, from_name
 
 
+def is_email_configured() -> bool:
+    """Return True if Brevo API credentials required for OTP emails are present."""
+    try:
+        _get_brevo_credentials()
+        return True
+    except RuntimeError:
+        return False
+
+
 async def _send_with_retry(
     payload: dict,
     api_key: str,
@@ -176,8 +185,52 @@ class OTPService:
     # Session management
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _scoped_key(token: str, email: Optional[str]) -> str:
+        """Return recipient-scoped OTP session key when email is provided, else token."""
+        if email and email.strip():
+            digest = hashlib.sha256(email.strip().lower().encode()).hexdigest()[:16]
+            return f"{token}:{digest}"
+        return token
+
+    @staticmethod
+    def _parse_iso_utc(raw_dt: Any) -> Optional[datetime]:
+        if isinstance(raw_dt, datetime):
+            return raw_dt.replace(tzinfo=timezone.utc) if raw_dt.tzinfo is None else raw_dt.astimezone(timezone.utc)
+        if isinstance(raw_dt, str) and raw_dt:
+            normalized = raw_dt[:-1] + "+00:00" if raw_dt.endswith("Z") else raw_dt
+            dt = datetime.fromisoformat(normalized)
+            return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+        return None
+
+    def _can_claim_unscoped_key(self, token: str, email: str, now: datetime, client: Any = None) -> bool:
+        """
+        Return True if writing the legacy unscoped ``otp:session:{token}`` key will
+        not clobber an active, unexpired OTP session belonging to a different email.
+        """
+        norm_email = (email or "").strip().lower()
+        existing: Optional[Dict[str, Any]] = None
+        if client is not None:
+            try:
+                raw = client.get(f"otp:session:{token}")
+                if raw:
+                    existing = json.loads(raw)
+            except Exception:
+                existing = None
+        if existing is None:
+            existing = self.otp_storage.get(token)
+        if not existing:
+            return True
+
+        exp = self._parse_iso_utc(existing.get("expires_at"))
+        if exp is not None and exp <= now:
+            return True
+
+        owner_email = (existing.get("email") or "").strip().lower()
+        return not owner_email or owner_email == norm_email
+
     def create_otp_session(self, token: str, email: str) -> str:
-        """Create (or replace) an OTP session for *token*. Returns the OTP code."""
+        """Create (or replace) an OTP session for *(token, email)*. Returns the OTP code."""
         otp_code = self.generate_otp()
         otp_hash = hashlib.sha256(otp_code.encode()).hexdigest()
         now = datetime.now(timezone.utc)
@@ -191,15 +244,26 @@ class OTPService:
             "attempts": 0,
         }
 
-        # Store in Redis with TTL expiration if available
+        scoped_key = self._scoped_key(token, email)
         client = self._get_redis_client()
+        if scoped_key == token:
+            keys_to_write = [token]
+        elif self._can_claim_unscoped_key(token, email, now, client):
+            keys_to_write = [scoped_key, token]
+        else:
+            keys_to_write = [scoped_key]
+
+        # Store in Redis with TTL expiration and reset any stale :attempts counter
         if client is not None:
             try:
-                client.set(
-                    f"otp:session:{token}",
-                    json.dumps(session_data),
-                    ex=OTP_EXPIRY_MINUTES * 60,
-                )
+                serialized = json.dumps(session_data)
+                for k in keys_to_write:
+                    client.set(
+                        f"otp:session:{k}",
+                        serialized,
+                        ex=OTP_EXPIRY_MINUTES * 60,
+                    )
+                    client.delete(f"otp:session:{k}:attempts")
             except Exception as exc:
                 logger.warning(
                     "Failed to store OTP in Redis (%s), falling back to in-memory: token=%.8s…",
@@ -208,22 +272,24 @@ class OTPService:
                 )
 
         # In-memory storage for fallback / cache
-        self.otp_storage[token] = {
-            "otp_hash": otp_hash,
-            "email": email,
-            "created_at": now,
-            "expires_at": expires_at,
-            "attempts": 0,
-        }
+        for k in keys_to_write:
+            self.otp_storage[k] = {
+                "otp_hash": otp_hash,
+                "email": email,
+                "created_at": now,
+                "expires_at": expires_at,
+                "attempts": 0,
+            }
 
         logger.info("OTP session created for token %.8s… (expires in %d min)", token, OTP_EXPIRY_MINUTES)
         return otp_code
 
     def verify_otp_and_issue_token(
-        self, token: str, otp_code: str, client_ip: str
+        self, token: str, otp_code: str, client_ip: str, email: Optional[str] = None
     ) -> tuple[bool, Optional[str], str]:
         """
-        Verify *otp_code* for *token* and issue an HMAC-signed session token bound to client_ip.
+        Verify *otp_code* for *token* (scoped by *email* when provided) and issue an
+        HMAC-signed session token bound to client_ip.
 
         Guarantees:
           - Validates session existence and expiration across Redis and in-memory stores.
@@ -235,6 +301,7 @@ class OTPService:
         Returns:
             (is_valid: bool, session_token: Optional[str], error_message: str)
         """
+        storage_key = self._scoped_key(token, email)
         client = self._get_redis_client()
         session: Optional[Dict[str, Any]] = None
         using_redis = False
@@ -242,7 +309,7 @@ class OTPService:
 
         if client is not None:
             try:
-                raw_data = client.get(f"otp:session:{token}")
+                raw_data = client.get(f"otp:session:{storage_key}")
                 if raw_data:
                     session = json.loads(raw_data)
                     using_redis = True
@@ -258,11 +325,11 @@ class OTPService:
             # Only fall back to local in-memory storage if Redis is not configured or threw an error.
             # If Redis is active and the key is absent, the session was burned or expired across workers.
             if client is None or redis_failed:
-                if token not in self.otp_storage:
+                if storage_key not in self.otp_storage:
                     return False, None, "OTP session not found. Please request a new OTP."
-                session = self.otp_storage[token]
+                session = self.otp_storage[storage_key]
             else:
-                self.otp_storage.pop(token, None)
+                self.otp_storage.pop(storage_key, None)
                 return False, None, "OTP session not found. Please request a new OTP."
 
         # Expiration check
@@ -272,17 +339,18 @@ class OTPService:
         if datetime.now(timezone.utc) > expires_at:
             if using_redis and client is not None:
                 try:
-                    client.delete(f"otp:session:{token}")
+                    client.delete(f"otp:session:{storage_key}")
+                    client.delete(f"otp:session:{storage_key}:attempts")
                 except Exception:
                     pass
-            self.otp_storage.pop(token, None)
+            self.otp_storage.pop(storage_key, None)
             return False, None, "OTP has expired. Please request a new OTP."
 
         # Attempt limits check (using atomic Redis INCR when available to prevent race conditions)
         attempts = session.get("attempts", 0) + 1
         if using_redis and client is not None:
             try:
-                attempts_key = f"otp:session:{token}:attempts"
+                attempts_key = f"otp:session:{storage_key}:attempts"
                 attempts = client.incr(attempts_key)
                 client.expire(attempts_key, OTP_EXPIRY_MINUTES * 60)
             except Exception:
@@ -293,11 +361,11 @@ class OTPService:
         if attempts > MAX_OTP_ATTEMPTS:
             if using_redis and client is not None:
                 try:
-                    client.delete(f"otp:session:{token}")
-                    client.delete(f"otp:session:{token}:attempts")
+                    client.delete(f"otp:session:{storage_key}")
+                    client.delete(f"otp:session:{storage_key}:attempts")
                 except Exception:
                     pass
-            self.otp_storage.pop(token, None)
+            self.otp_storage.pop(storage_key, None)
             return False, None, (
                 f"Maximum OTP attempts ({MAX_OTP_ATTEMPTS}) exceeded. "
                 "Please request a new OTP."
@@ -311,13 +379,33 @@ class OTPService:
                 data={"sub": token, "ip": client_ip},
                 expires_delta=timedelta(minutes=5)
             )
+            keys_to_burn = [storage_key]
+            if storage_key != token:
+                # Also burn the unscoped key if it still holds this exact OTP hash
+                # (check Redis too so multi-worker verification prevents replay).
+                unscoped = self.otp_storage.get(token)
+                if unscoped is None and using_redis and client is not None:
+                    try:
+                        raw_unscoped = client.get(f"otp:session:{token}")
+                        if raw_unscoped:
+                            unscoped = json.loads(raw_unscoped)
+                    except Exception:
+                        unscoped = None
+                if unscoped and hmac.compare_digest(unscoped.get("otp_hash", ""), session["otp_hash"]):
+                    keys_to_burn.append(token)
+            elif session.get("email"):
+                # Unscoped verify succeeded: burn corresponding recipient-scoped key too.
+                keys_to_burn.append(self._scoped_key(token, session["email"]))
+
             if using_redis and client is not None:
                 try:
-                    client.delete(f"otp:session:{token}")
-                    client.delete(f"otp:session:{token}:attempts")
+                    for k in keys_to_burn:
+                        client.delete(f"otp:session:{k}")
+                        client.delete(f"otp:session:{k}:attempts")
                 except Exception:
                     pass
-            self.otp_storage.pop(token, None)  # Single-use: burn OTP immediately
+            for k in keys_to_burn:
+                self.otp_storage.pop(k, None)  # Single-use: burn OTP immediately
             logger.info("OTP verified and session token issued for token %.8s…", token)
             return True, session_token, ""
 
@@ -325,11 +413,11 @@ class OTPService:
         if remaining <= 0:
             if using_redis and client is not None:
                 try:
-                    client.delete(f"otp:session:{token}")
-                    client.delete(f"otp:session:{token}:attempts")
+                    client.delete(f"otp:session:{storage_key}")
+                    client.delete(f"otp:session:{storage_key}:attempts")
                 except Exception:
                     pass
-            self.otp_storage.pop(token, None)
+            self.otp_storage.pop(storage_key, None)
             return False, None, (
                 f"Maximum OTP attempts ({MAX_OTP_ATTEMPTS}) exceeded. "
                 "Please request a new OTP."
@@ -338,13 +426,13 @@ class OTPService:
         # Persist incremented attempts into session JSON as well
         if using_redis and client is not None:
             try:
-                ttl = client.ttl(f"otp:session:{token}")
+                ttl = client.ttl(f"otp:session:{storage_key}")
                 ex = ttl if ttl and ttl > 0 else OTP_EXPIRY_MINUTES * 60
-                client.set(f"otp:session:{token}", json.dumps(session), ex=ex)
+                client.set(f"otp:session:{storage_key}", json.dumps(session), ex=ex)
             except Exception:
                 pass
-        if token in self.otp_storage:
-            self.otp_storage[token]["attempts"] = attempts
+        if storage_key in self.otp_storage:
+            self.otp_storage[storage_key]["attempts"] = attempts
 
         return False, None, f"Invalid OTP code. {remaining} attempt(s) remaining."
 

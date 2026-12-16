@@ -1,10 +1,9 @@
 """Share endpoints for server-side files with 2FA support."""
-import os
-import json
 import asyncio
 import logging
 import mimetypes
 from datetime import datetime, timezone
+from typing import Optional
 from fastapi import APIRouter, Request, Form, Depends, HTTPException, Header
 from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
@@ -14,9 +13,9 @@ from core import security
 from services.encryption_service import EncryptionService
 from api.dependencies import get_encryption_service_dep, get_otp_service_dep, get_database
 from utils import crypto_utils
-from core import database
 from services import analytics
 from services import webhook_service
+from storage import parse_utc_datetime
 from core.concurrency import decrypt_semaphore, iter_bytes, track_background_task
 
 logger = logging.getLogger(__name__)
@@ -55,7 +54,7 @@ async def request_otp(
     try:
         # ── Rate limiting ─────────────────────────────────────────────────────────
         # Layer 1: global per-IP limit (5 req/min across all tokens)
-        security.check_rate_limit(req, limit=5)
+        security.check_rate_limit(req, limit=security.RATE_LIMITS["/request-otp/"])
 
         # Layer 2: per-token per-IP limit — prevents an attacker who knows a
         # valid token from spamming the owner's inbox even after rotating IPs.
@@ -126,13 +125,14 @@ async def verify_otp(
     token: str,
     req: Request,
     otp_code: str = Form(...),
+    email: Optional[str] = Form(None),
     db=Depends(get_database),
     otp_service=Depends(get_otp_service_dep)
 ):
     """Verify OTP code for 2FA-protected files."""
     try:
         # Rate limit
-        security.check_rate_limit(req, limit=10)
+        security.check_rate_limit(req, limit=security.RATE_LIMITS["/verify-otp/"])
         
         # Get file record
         file_record = await db.get_file_record(token)
@@ -146,7 +146,7 @@ async def verify_otp(
         # Verify OTP and issue client-bound token
         client_ip = analytics.get_client_ip(req)
         is_valid, session_token, error_msg = otp_service.verify_otp_and_issue_token(
-            token, otp_code, client_ip
+            token, otp_code, client_ip, email=email
         )
         
         if not is_valid:
@@ -180,8 +180,8 @@ async def share_file(
         # ── Rate limiting (CWE-770) ──────────────────────────────────────
         # Must precede ALL DB / FS / crypto work — this is the most
         # expensive endpoint in the pipeline (PBKDF2 + file I/O + geo).
-        # Layer 1: global per-IP limit (30 req/min, matches RATE_LIMITS["/share/"])
-        security.check_rate_limit(req, limit=30)
+        # Layer 1: global per-IP limit
+        security.check_rate_limit(req, limit=security.RATE_LIMITS["/share/"])
 
         # Layer 2: per-token per-IP — prevents a single link from being
         # hammered even when the global budget is not exhausted.
@@ -227,9 +227,12 @@ async def share_file(
         # file between get_file_record() and here, FileNotFoundError is caught
         # cleanly rather than crashing with an unhandled exception.
         bar_file = file_record['file_path']
+        def _read_bar_bytes(path: str) -> bytes:
+            with open(path, "rb") as f:
+                return f.read()
+
         try:
-            with open(bar_file, "rb") as f:
-                bar_data = f.read()
+            bar_data = await asyncio.to_thread(_read_bar_bytes, bar_file)
         except FileNotFoundError:
             # File was deleted by a concurrent request that hit the view limit
             # just before us.  Clean up the stale DB record and return 410.
@@ -239,7 +242,8 @@ async def share_file(
                 detail="File not found or already destroyed"
             )
 
-        password_to_use = password.strip() if password and password.strip() else None
+        # Preserve leading/trailing whitespace verbatim to match encryption key derivation
+        password_to_use = password if password and password.strip() else None
 
         # ------------------------------------------------------------------ #
         # Parse DB metadata once — needed for webhook URL and password flag   #
@@ -261,30 +265,25 @@ async def share_file(
         # decrypted metadata is not yet available.                             #
         # ------------------------------------------------------------------ #
         if file_record.get('expires_at'):
-            expires_at_str = file_record['expires_at']
-            if isinstance(expires_at_str, str):
-                if expires_at_str.endswith('Z'):
-                    expires_at_str = expires_at_str[:-1] + '+00:00'
-                expires_at = datetime.fromisoformat(expires_at_str)
-                if expires_at.tzinfo is None:
-                    expires_at = expires_at.replace(tzinfo=timezone.utc)
-            else:
-                expires_at = expires_at_str
-                if expires_at.tzinfo is None:
-                    expires_at = expires_at.replace(tzinfo=timezone.utc)
+            expires_at = parse_utc_datetime(file_record['expires_at'])
 
             if datetime.now(timezone.utc) > expires_at:
-                    webhook_url = db_metadata.get("webhook_url")
-                    if webhook_url:
-                        webhook_srv = webhook_service.get_webhook_service()
-                        track_background_task(asyncio.create_task(webhook_srv.send_access_denied_alert(
-                            webhook_url=webhook_url,
-                            filename=db_metadata.get("filename", "unknown"),
-                            reason="File has expired",
-                            ip_address=client_ip
-                        )))
+                await db.mark_as_destroyed(token)
+                try:
+                    await asyncio.to_thread(crypto_utils.delete_file, bar_file)
+                except Exception:
+                    logger.warning("[%s] Failed to delete expired file from disk", token, exc_info=True)
+                webhook_url = db_metadata.get("webhook_url")
+                if webhook_url:
+                    webhook_srv = webhook_service.get_webhook_service()
+                    track_background_task(asyncio.create_task(webhook_srv.send_access_denied_alert(
+                        webhook_url=webhook_url,
+                        filename=db_metadata.get("filename", "unknown"),
+                        reason="File has expired",
+                        ip_address=client_ip
+                    )))
 
-                    raise HTTPException(status_code=403, detail="File has expired")
+                raise HTTPException(status_code=403, detail="File has expired")
 
         # ------------------------------------------------------------------ #
         # Password gate — runs BEFORE decrypt so the brute-force lockout      #
@@ -326,8 +325,10 @@ async def share_file(
         # ------------------------------------------------------------------ #
         async with decrypt_semaphore:
             try:
-                decrypted_data, metadata, key, _enc, _salt = encryption_service.decrypt_bar_file(
-                    bar_data, password_to_use
+                decrypted_data, metadata, key, _enc, _salt = await asyncio.to_thread(
+                    encryption_service.decrypt_bar_file,
+                    bar_data,
+                    password_to_use,
                 )
             except HTTPException as e:
                 if e.status_code == 403:
@@ -568,7 +569,7 @@ async def get_analytics(
         # Rate limit — analytics queries hit COUNT(*) + large row fetches;
         # without a cap an attacker with a valid key could exhaust the DB
         # connection pool.
-        security.check_rate_limit(req, limit=30)
+        security.check_rate_limit(req, limit=security.RATE_LIMITS["/analytics/"])
 
         analytics_data = await db.get_analytics(token, analytics_key)
         

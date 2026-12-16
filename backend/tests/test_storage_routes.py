@@ -45,16 +45,16 @@ def test_storage_routes_happy_path(client):
         "/seal",
         json={
             "temp_filename": temp_filename,
-            "original_filename": file_name,
             "password": password,
             "max_views": 5,
-            "ttl_days": 1,
+            "expiry_minutes": 1440,
             "storage_mode": "server",
         },
     )
     assert seal_res.status_code == 200
     seal_data = seal_res.json()
     assert seal_data["success"] is True
+    assert seal_data["metadata"]["expires_at"] is not None
     token = seal_data["access_token"]
     analytics_key = seal_data["analytics_key"]
     assert token is not None
@@ -95,10 +95,9 @@ def test_share_incorrect_password(client):
         "/seal",
         json={
             "temp_filename": temp_filename,
-            "original_filename": file_name,
             "password": password,
             "max_views": 5,
-            "ttl_days": 1,
+            "expiry_minutes": 1440,
             "storage_mode": "server",
         },
     )
@@ -130,10 +129,9 @@ def test_seal_missing_temp_file(client):
         "/seal",
         json={
             "temp_filename": fake_temp_filename,
-            "original_filename": "non_existent_file.txt",
             "password": "Password123!",
             "max_views": 1,
-            "ttl_days": 1,
+            "expiry_minutes": 1440,
         },
     )
     assert seal_res.status_code == 404
@@ -156,10 +154,9 @@ def test_share_view_limit_exhaustion_and_burn(client):
         "/seal",
         json={
             "temp_filename": temp_filename,
-            "original_filename": file_name,
             "password": password,
             "max_views": 1,  # Single view only
-            "ttl_days": 1,
+            "expiry_minutes": 1440,
             "storage_mode": "server",
         },
     )
@@ -192,3 +189,111 @@ def test_upload_oversized_file(client, monkeypatch):
         files={"file": ("large.txt", io.BytesIO(large_content), "text/plain")},
     )
     assert upload_res.status_code == 413
+
+
+def test_password_whitespace_preserved_between_seal_and_decrypt(client):
+    """BUG-002: Passwords with leading/trailing spaces must decrypt consistently on /share and /decrypt-upload."""
+    payload = b"Whitespace password secret payload."
+    password_with_spaces = "  SpacePass123!  "
+
+    # 1. Server-side mode (/seal -> /share/{token})
+    up1 = client.post(
+        "/upload",
+        files={"file": ("ws_server.txt", io.BytesIO(payload), "text/plain")},
+    )
+    assert up1.status_code == 200
+    seal1 = client.post(
+        "/seal",
+        json={
+            "temp_filename": up1.json()["temp_filename"],
+            "password": password_with_spaces,
+            "max_views": 2,
+            "expiry_minutes": 60,
+            "storage_mode": "server",
+        },
+    )
+    assert seal1.status_code == 200
+    token = seal1.json()["access_token"]
+
+    share_res = client.post(f"/share/{token}", json={"password": password_with_spaces})
+    assert share_res.status_code == 200
+    assert share_res.content == payload
+
+    # Stripped password must NOT match the spaced password
+    wrong_res = client.post(f"/share/{token}", json={"password": password_with_spaces.strip()})
+    assert wrong_res.status_code == 403
+
+    # 2. Client-side mode (/seal -> /decrypt-upload)
+    import base64
+    up2 = client.post(
+        "/upload",
+        files={"file": ("ws_client.txt", io.BytesIO(payload), "text/plain")},
+    )
+    assert up2.status_code == 200
+    seal2 = client.post(
+        "/seal",
+        json={
+            "temp_filename": up2.json()["temp_filename"],
+            "password": password_with_spaces,
+            "expiry_minutes": 60,
+            "storage_mode": "client",
+        },
+    )
+    assert seal2.status_code == 200
+    bar_bytes = base64.b64decode(seal2.json()["bar_data"])
+
+    dec_res = client.post(
+        "/decrypt-upload",
+        files={"file": ("ws_client.bar", io.BytesIO(bar_bytes), "application/octet-stream")},
+        data={"password": password_with_spaces},
+    )
+    assert dec_res.status_code == 200
+    assert dec_res.content == payload
+
+
+def test_share_expired_file_rejected_and_immediately_destroyed(client, monkeypatch):
+    """TEST-001 & BE-006: Expired server-side files return 403 and are immediately deleted from DB and disk."""
+    import os
+    import asyncio
+    from datetime import datetime, timezone
+    from core import database
+
+    up_res = client.post(
+        "/upload",
+        files={"file": ("expiring.txt", io.BytesIO(b"expires soon"), "text/plain")},
+    )
+    assert up_res.status_code == 200
+    temp_filename = up_res.json()["temp_filename"]
+
+    seal_res = client.post(
+        "/seal",
+        json={
+            "temp_filename": temp_filename,
+            "max_views": 3,
+            "expiry_minutes": 1,
+            "storage_mode": "server",
+        },
+    )
+    assert seal_res.status_code == 200
+    token = seal_res.json()["access_token"]
+
+    bar_path = os.path.join(settings.generated_dir, f"{token}.bar")
+    assert os.path.exists(bar_path)
+
+    from api.routes import share as share_route
+
+    class FutureDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2099, 1, 1, tzinfo=tz or timezone.utc)
+
+    monkeypatch.setattr(share_route, "datetime", FutureDatetime)
+
+    res = client.post(f"/share/{token}", json={})
+    assert res.status_code == 403
+    assert "expired" in res.json()["detail"].lower()
+
+    # BE-006: File removed from disk and marked destroyed in DB immediately
+    assert not os.path.exists(bar_path)
+    rec = asyncio.run(database.db.get_file_record(token))
+    assert rec is None

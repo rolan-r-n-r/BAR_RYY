@@ -8,14 +8,13 @@ Tests for 2FA OTP security:
 """
 
 import io
-import time
-from datetime import timedelta, datetime, timezone
+from datetime import timedelta
 import pytest
 from fastapi.testclient import TestClient
 
 from app import app
 from core import security
-from services.otp_service import OTPService, OTP_EXPIRY_MINUTES
+from services.otp_service import OTPService
 
 
 @pytest.fixture(autouse=True)
@@ -231,7 +230,9 @@ def test_route_otp_verification_bypass_prevention(client, monkeypatch):
     assert up_res.status_code == 200
     temp_filename = up_res.json()["temp_filename"]
 
-    # 2. Seal with require_otp=True and max_views=5
+    # 2. Seal with require_otp=True and max_views=5 (ensure CI/test email env configured)
+    monkeypatch.setenv("BREVO_API_KEY", "test-brevo-key")
+    monkeypatch.setenv("FROM_EMAIL", "noreply@example.com")
     seal_res = client.post(
         "/seal",
         json={
@@ -315,3 +316,29 @@ def test_route_otp_verification_bypass_prevention(client, monkeypatch):
     )
     assert legit_header_res.status_code == 200
     assert legit_header_res.content == file_content
+
+
+def test_seal_require_otp_rejected_when_email_unconfigured(client, monkeypatch):
+    """BUG-006: /seal must refuse require_otp=True with 503 if email credentials are missing."""
+    monkeypatch.delenv("BREVO_API_KEY", raising=False)
+    monkeypatch.delenv("FROM_EMAIL", raising=False)
+
+    up_res = client.post(
+        "/upload",
+        files={"file": ("otp_guard.txt", io.BytesIO(b"secret"), "text/plain")},
+    )
+    assert up_res.status_code == 200
+    temp_filename = up_res.json()["temp_filename"]
+
+    seal_res = client.post(
+        "/seal",
+        json={
+            "temp_filename": temp_filename,
+            "max_views": 1,
+            "storage_mode": "server",
+            "require_otp": True,
+            "otp_emails": ["recipient@example.com"],
+        },
+    )
+    assert seal_res.status_code == 503
+    assert "email delivery is not configured" in seal_res.json()["detail"].lower()

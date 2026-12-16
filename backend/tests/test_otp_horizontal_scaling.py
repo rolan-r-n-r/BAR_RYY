@@ -1,12 +1,9 @@
 """
 Unit and integration tests for Redis-backed OTP horizontal scaling across worker processes.
 """
-import json
 import time
 from unittest.mock import MagicMock
-from datetime import datetime, timedelta, timezone
-import pytest
-from services.otp_service import OTPService, MAX_OTP_ATTEMPTS, OTP_EXPIRY_MINUTES
+from services.otp_service import OTPService
 
 
 class FakeRedisForOTP:
@@ -109,7 +106,7 @@ def test_otp_attempt_limits_shared_across_workers():
     email = "user@example.com"
 
     # Worker 1 generates OTP
-    otp_code = worker_1_otp_svc.create_otp_session(token, email)
+    worker_1_otp_svc.create_otp_session(token, email)
 
     # Worker 1 receives 2 invalid attempts
     for _ in range(2):
@@ -148,3 +145,80 @@ def test_otp_redis_fallback_on_error():
     )
     assert valid is True
     assert session_token is not None
+
+
+def test_otp_resend_resets_redis_attempts_and_concurrent_recipients_isolated():
+    """BUG-005: Resending clears stale :attempts in Redis and concurrent recipients don't clobber each other."""
+    shared_redis = FakeRedisForOTP()
+    svc = OTPService()
+    svc.set_redis_client(shared_redis)
+
+    token = "multi-recipient-token"
+    svc.create_otp_session(token, "alice@example.com")
+
+    # Alice makes 2 failed attempts (out of 3)
+    for _ in range(2):
+        ok, _, _ = svc.verify_otp_and_issue_token(
+            token, "000000", client_ip="10.0.0.1", email="alice@example.com"
+        )
+        assert ok is False
+
+    # Alice requests a resend — must reset stale :attempts so she gets full retries
+    code_alice_2 = svc.create_otp_session(token, "alice@example.com")
+    ok, _, _ = svc.verify_otp_and_issue_token(
+        token, "000000", client_ip="10.0.0.1", email="alice@example.com"
+    )
+    assert ok is False  # 1st fail on new OTP, NOT locked out!
+
+    # Bob concurrently requests an OTP for the same file token
+    code_bob = svc.create_otp_session(token, "bob@example.com")
+
+    # Alice's OTP must still work even after Bob requested his!
+    ok_alice, tok_alice, err_alice = svc.verify_otp_and_issue_token(
+        token, code_alice_2, client_ip="10.0.0.1", email="alice@example.com"
+    )
+    assert ok_alice is True, f"Alice failed after Bob requested OTP: {err_alice}"
+    assert tok_alice is not None
+
+    # Bob's OTP also works independently
+    ok_bob, tok_bob, err_bob = svc.verify_otp_and_issue_token(
+        token, code_bob, client_ip="10.0.0.2", email="bob@example.com"
+    )
+    assert ok_bob is True, f"Bob failed: {err_bob}"
+    assert tok_bob is not None
+
+
+def test_second_recipient_otp_does_not_overwrite_unscoped_fallback_or_reset_attempts():
+    """POST-IMPL-003: Second recipient requesting OTP must not reset first recipient's unscoped :attempts or code."""
+    shared_redis = FakeRedisForOTP()
+    svc = OTPService()
+    svc.set_redis_client(shared_redis)
+
+    token = "unscoped-isolation-token"
+    code_alice = svc.create_otp_session(token, "alice@example.com")
+
+    # Two wrong unscoped attempts against Alice's session
+    for _ in range(2):
+        ok, _, _ = svc.verify_otp_and_issue_token(token, "000000", client_ip="10.0.0.1")
+        assert ok is False
+
+    # Bob concurrently requests an OTP for the same file token
+    code_bob = svc.create_otp_session(token, "bob@example.com")
+
+    # Bob's code must NOT work unscoped, and the preserved 2 prior failed attempts mean
+    # this 3rd attempt immediately hits MAX_OTP_ATTEMPTS (instead of being reset to 0 by Bob).
+    ok_wrong, _, err_wrong = svc.verify_otp_and_issue_token(token, code_bob, client_ip="10.0.0.1")
+    assert ok_wrong is False
+    assert "maximum" in err_wrong.lower()
+
+    # Alice's unscoped fallback was burned on lockout (cannot be replayed with code_alice)
+    ok_after, _, err_after = svc.verify_otp_and_issue_token(token, code_alice, client_ip="10.0.0.1")
+    assert ok_after is False
+    assert "not found" in err_after.lower()
+
+    # Meanwhile Bob can still verify with his own scoped email
+    ok_bob, tok_bob, err_bob = svc.verify_otp_and_issue_token(
+        token, code_bob, client_ip="10.0.0.2", email="bob@example.com"
+    )
+    assert ok_bob is True, f"Bob failed: {err_bob}"
+    assert tok_bob is not None
