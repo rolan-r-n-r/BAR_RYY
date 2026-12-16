@@ -59,7 +59,12 @@ def test_og_chat_valid_token_active_session(client):
 
 
 def test_websocket_ignores_binary_frame_and_uses_analytics_ip(monkeypatch):
-    """BE-002: WebSocket handler resolves proxy-aware IP and survives binary frames."""
+    """BE-002: WebSocket handler resolves proxy-aware IP and survives binary frames without deadlocking."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from fastapi import WebSocketDisconnect
+    from api.routes import chat as chat_route
     from core import security
     from services import analytics
 
@@ -74,20 +79,39 @@ def test_websocket_ignores_binary_frame_and_uses_analytics_ip(monkeypatch):
 
     monkeypatch.setattr(analytics, "get_client_ip", tracked_get_ip)
 
-    token, pin, _ = chat_service.create_session(300)
-    with TestClient(app) as ws_client:
-        with ws_client.websocket_connect(f"/chat/{token}/ws") as ws:
-            ws.send_json({"type": "join", "display_name": "Alice", "pin": pin})
-            joined = ws.receive_json()
-            assert joined["type"] == "joined"
+    async def _run():
+        token, pin, _ = chat_service.create_session(300)
+        sent_frames = []
+        frames = iter([
+            {"type": "join", "display_name": "Alice", "pin": pin},
+            KeyError("text"),  # Exact exception raised by Starlette WebSocket.receive_json() on binary frames
+            {"type": "ping"},
+            WebSocketDisconnect(code=1000),
+        ])
 
-            ws.send_bytes(b"\x00\x01\x02\x03")
-            ws.send_json({"type": "ping"})
-            pong = ws.receive_json()
-            assert pong["type"] == "pong"
+        async def _receive_json():
+            nxt = next(frames)
+            if isinstance(nxt, BaseException):
+                raise nxt
+            return nxt
 
-    assert len(called_with) >= 1
-    s = chat_service._SESSIONS.get(token)
-    if s and s._destroy_task and not s._destroy_task.done():
-        s._destroy_task.cancel()
-    chat_service._SESSIONS.clear()
+        mock_ws = SimpleNamespace(
+            headers={},
+            client=SimpleNamespace(host="198.51.100.10", port=54321),
+            accept=AsyncMock(),
+            close=AsyncMock(),
+            send_json=AsyncMock(side_effect=lambda payload: sent_frames.append(payload)),
+            receive_json=_receive_json,
+        )
+
+        try:
+            await asyncio.wait_for(chat_route.chat_websocket(token, mock_ws), timeout=5.0)
+        finally:
+            await chat_service.close_chat_service()
+
+        assert len(called_with) == 1
+        assert called_with[0] is mock_ws
+        assert any(f.get("type") == "joined" for f in sent_frames)
+        assert any(f.get("type") == "pong" for f in sent_frames)
+
+    asyncio.run(_run())
