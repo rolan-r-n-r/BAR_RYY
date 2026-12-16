@@ -1,8 +1,30 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
 import BurnChatPage, { resolveWsUrl } from '../components/BurnChatPage';
 import * as E2E from '../crypto/burnChatE2E';
 import axios from '../config/axios';
+
+const createMockWebSocketClass = (instances) => class MockWebSocket {
+  static OPEN = 1;
+  constructor(url) {
+    this.url = url;
+    this.readyState = 1; // WebSocket.OPEN
+    this.send = vi.fn();
+    this.close = vi.fn();
+    instances.push(this);
+    setTimeout(() => {
+      act(() => {
+        if (this.onopen) this.onopen();
+      });
+    }, 0);
+  }
+};
+
+const emitWsMessage = async (ws, payload) => {
+  await act(async () => {
+    ws.onmessage({ data: JSON.stringify(payload) });
+  });
+};
 
 vi.mock('../components/SEO', () => ({
   default: () => null,
@@ -47,20 +69,7 @@ describe('BurnChatPage Utilities & Security', () => {
         data: { exists: true, seconds_remaining: 300, participant_count: 1 },
       });
       originalWebSocket = globalThis.WebSocket;
-      globalThis.WebSocket = class MockWebSocket {
-        static OPEN = 1;
-        constructor(url) {
-          this.url = url;
-          this.readyState = 1; // WebSocket.OPEN
-          this.send = vi.fn();
-          this.close = vi.fn();
-          mockWsInstances.push(this);
-          setTimeout(() => {
-            if (this.onopen) this.onopen();
-          }, 0);
-        }
-      };
-      globalThis.WebSocket.OPEN = 1;
+      globalThis.WebSocket = createMockWebSocketClass(mockWsInstances);
     });
 
     afterEach(() => {
@@ -89,16 +98,14 @@ describe('BurnChatPage Utilities & Security', () => {
       await waitFor(() => expect(mockWsInstances.length).toBeGreaterThan(0));
       const mockWs = mockWsInstances[0];
 
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'joined',
-          ws_id: 'alice_ws_1',
-          participant_id: 'alice_ws_1',
-          is_creator: false,
-          seconds_remaining: 300,
-          participant_count: 1,
-          participant_list: [],
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'joined',
+        ws_id: 'alice_ws_1',
+        participant_id: 'alice_ws_1',
+        is_creator: false,
+        seconds_remaining: 300,
+        participant_count: 1,
+        participant_list: [],
       });
 
       // Verify the degradation banner is displayed with transmission blocked warning
@@ -132,20 +139,7 @@ describe('BurnChatPage Utilities & Security', () => {
         data: { exists: true, seconds_remaining: 300, participant_count: 2 },
       });
       originalWebSocket = globalThis.WebSocket;
-      globalThis.WebSocket = class MockWebSocket {
-        static OPEN = 1;
-        constructor(url) {
-          this.url = url;
-          this.readyState = 1;
-          this.send = vi.fn();
-          this.close = vi.fn();
-          mockWsInstances.push(this);
-          setTimeout(() => {
-            if (this.onopen) this.onopen();
-          }, 0);
-        }
-      };
-      globalThis.WebSocket.OPEN = 1;
+      globalThis.WebSocket = createMockWebSocketClass(mockWsInstances);
     });
 
     afterEach(() => {
@@ -185,16 +179,14 @@ describe('BurnChatPage Utilities & Security', () => {
       await waitFor(() => expect(mockWsInstances.length).toBeGreaterThan(0));
       const mockWs = mockWsInstances[0];
 
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'joined',
-          ws_id: 'bob_ws_1',
-          participant_id: 'bob_ws_1',
-          is_creator: false,
-          seconds_remaining: 300,
-          participant_count: 2,
-          participant_list: [{ ws_id: 'creator_1', public_key: 'creator_pub_b64' }],
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'joined',
+        ws_id: 'bob_ws_1',
+        participant_id: 'bob_ws_1',
+        is_creator: false,
+        seconds_remaining: 300,
+        participant_count: 2,
+        participant_list: [{ ws_id: 'creator_1', public_key: 'creator_pub_b64' }],
       });
 
       // Wait for async keypair generation and pubkey broadcast to finish
@@ -203,34 +195,30 @@ describe('BurnChatPage Utilities & Security', () => {
       ));
 
       // Send first session_key frame (triggers async unwrap)
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'session_key',
-          from_ws_id: 'creator_1',
-          wrapped_key: 'wrapped_key_frame_1',
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'session_key',
+        from_ws_id: 'creator_1',
+        wrapped_key: 'wrapped_key_frame_1',
       });
 
       // Send second session_key frame while first is still unwrapping
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'session_key',
-          from_ws_id: 'creator_1',
-          wrapped_key: 'wrapped_key_frame_2',
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'session_key',
+        from_ws_id: 'creator_1',
+        wrapped_key: 'wrapped_key_frame_2',
       });
 
       // Resolve the initial unwrap
-      resolveUnwrap({ algorithm: { name: 'AES-GCM' } });
+      await act(async () => {
+        resolveUnwrap({ algorithm: { name: 'AES-GCM' } });
+      });
       await waitFor(() => expect(unwrapSpy).toHaveBeenCalledTimes(1));
 
       // Send a third session_key frame after initial unwrap has finished
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'session_key',
-          from_ws_id: 'creator_1',
-          wrapped_key: 'wrapped_key_frame_3',
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'session_key',
+        from_ws_id: 'creator_1',
+        wrapped_key: 'wrapped_key_frame_3',
       });
 
       // Should still be exactly 1 call (redundant frames ignored)
@@ -265,34 +253,32 @@ describe('BurnChatPage Utilities & Security', () => {
       await waitFor(() => expect(mockWsInstances.length).toBeGreaterThan(0));
       const mockWs = mockWsInstances[0];
 
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'joined',
-          ws_id: 'charlie_ws_1',
-          participant_id: 'charlie_ws_1',
-          is_creator: false,
-          seconds_remaining: 300,
-          participant_count: 2,
-          participant_list: [{ ws_id: 'creator_1', public_key: 'creator_pub_b64' }],
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'joined',
+        ws_id: 'charlie_ws_1',
+        participant_id: 'charlie_ws_1',
+        is_creator: false,
+        seconds_remaining: 300,
+        participant_count: 2,
+        participant_list: [{ ws_id: 'creator_1', public_key: 'creator_pub_b64' }],
       });
 
       // session_key arrives BEFORE keyPair finishes generating
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'session_key',
-          from_ws_id: 'creator_1',
-          wrapped_key: 'wrapped_key_frame_pre',
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'session_key',
+        from_ws_id: 'creator_1',
+        wrapped_key: 'wrapped_key_frame_pre',
       });
 
       // At this point, keyPair hasn't finished, so unwrap shouldn't have been called yet
       expect(unwrapSpy).not.toHaveBeenCalled();
 
       // Now resolve keyPair generation
-      resolveKeyPair({
-        publicKey: { extractable: true },
-        privateKey: { extractable: false },
+      await act(async () => {
+        resolveKeyPair({
+          publicKey: { extractable: true },
+          privateKey: { extractable: false },
+        });
       });
 
       // Once keyPair resolves, the parked key should be unwrapped!
@@ -325,19 +311,17 @@ describe('BurnChatPage Utilities & Security', () => {
       await waitFor(() => expect(mockWsInstances.length).toBeGreaterThan(0));
       const mockWs = mockWsInstances[0];
 
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'joined',
-          ws_id: 'dave_ws_1',
-          participant_id: 'dave_ws_1',
-          is_creator: false,
-          seconds_remaining: 300,
-          participant_count: 2,
-          participant_list: [
-            { ws_id: 'creator_old', public_key: 'creator_old_pub' },
-            { ws_id: 'creator_new', public_key: 'creator_new_pub' },
-          ],
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'joined',
+        ws_id: 'dave_ws_1',
+        participant_id: 'dave_ws_1',
+        is_creator: false,
+        seconds_remaining: 300,
+        participant_count: 2,
+        participant_list: [
+          { ws_id: 'creator_old', public_key: 'creator_old_pub' },
+          { ws_id: 'creator_new', public_key: 'creator_new_pub' },
+        ],
       });
 
       await waitFor(() => expect(mockWs.send).toHaveBeenCalledWith(
@@ -345,33 +329,27 @@ describe('BurnChatPage Utilities & Security', () => {
       ));
 
       // Key from first creator
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'session_key',
-          from_ws_id: 'creator_old',
-          wrapped_key: 'key_1',
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'session_key',
+        from_ws_id: 'creator_old',
+        wrapped_key: 'key_1',
       });
 
       await waitFor(() => expect(unwrapSpy).toHaveBeenCalledTimes(1));
 
       // Redundant frame from same creator is ignored
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'session_key',
-          from_ws_id: 'creator_old',
-          wrapped_key: 'key_1',
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'session_key',
+        from_ws_id: 'creator_old',
+        wrapped_key: 'key_1',
       });
       expect(unwrapSpy).toHaveBeenCalledTimes(1);
 
       // Reconnected creator with new ws_id sends new session_key
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'session_key',
-          from_ws_id: 'creator_new',
-          wrapped_key: 'key_2',
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'session_key',
+        from_ws_id: 'creator_new',
+        wrapped_key: 'key_2',
       });
 
       // New creator's key should be accepted
@@ -403,28 +381,24 @@ describe('BurnChatPage Utilities & Security', () => {
       await waitFor(() => expect(mockWsInstances.length).toBeGreaterThan(0));
       const mockWs = mockWsInstances[0];
 
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'joined',
-          ws_id: 'eve_ws_1',
-          participant_id: 'eve_ws_1',
-          is_creator: false,
-          seconds_remaining: 300,
-          participant_count: 2,
-          participant_list: [{ ws_id: 'creator_1', public_key: 'creator_pub_b64' }],
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'joined',
+        ws_id: 'eve_ws_1',
+        participant_id: 'eve_ws_1',
+        is_creator: false,
+        seconds_remaining: 300,
+        participant_count: 2,
+        participant_list: [{ ws_id: 'creator_1', public_key: 'creator_pub_b64' }],
       });
 
       await waitFor(() => expect(mockWs.send).toHaveBeenCalledWith(
         expect.stringContaining('"type":"pubkey"')
       ));
 
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'session_key',
-          from_ws_id: 'creator_1',
-          wrapped_key: 'corrupt_key',
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'session_key',
+        from_ws_id: 'creator_1',
+        wrapped_key: 'corrupt_key',
       });
 
       await screen.findByText(/Failed to establish secure encryption key\. Please reconnect\./i);
@@ -458,16 +432,14 @@ describe('BurnChatPage Utilities & Security', () => {
       const mockWs = mockWsInstances[0];
 
       // Join as regular participant (is_creator: false)
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'joined',
-          ws_id: 'frank_ws_1',
-          participant_id: 'frank_ws_1',
-          is_creator: false,
-          seconds_remaining: 300,
-          participant_count: 2,
-          participant_list: [{ ws_id: 'creator_1', public_key: 'creator_pub_b64' }],
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'joined',
+        ws_id: 'frank_ws_1',
+        participant_id: 'frank_ws_1',
+        is_creator: false,
+        seconds_remaining: 300,
+        participant_count: 2,
+        participant_list: [{ ws_id: 'creator_1', public_key: 'creator_pub_b64' }],
       });
 
       await waitFor(() => expect(mockWs.send).toHaveBeenCalledWith(
@@ -475,24 +447,20 @@ describe('BurnChatPage Utilities & Security', () => {
       ));
 
       // Creator delivers session key
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'session_key',
-          from_ws_id: 'creator_1',
-          wrapped_key: 'session_key_for_frank',
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'session_key',
+        from_ws_id: 'creator_1',
+        wrapped_key: 'session_key_for_frank',
       });
 
       // Wait until participant is ready with sessionKey
       await screen.findByText(/0123-4567-89AB-CDEF/);
 
       // Now a third peer joins and broadcasts their pubkey
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'pubkey',
-          ws_id: 'grace_ws_1',
-          public_key: 'grace_pub_b64',
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'pubkey',
+        ws_id: 'grace_ws_1',
+        public_key: 'grace_pub_b64',
       });
 
       // Frank (participant) must NOT attempt to wrap or send a session key to Grace
@@ -538,34 +506,32 @@ describe('BurnChatPage Utilities & Security', () => {
       const mockWs = mockWsInstances[0];
 
       // Creator joins - participant_list has NO peers initially
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'joined',
-          ws_id: 'creator_ws_1',
-          participant_id: 'creator_ws_1',
-          is_creator: true,
-          seconds_remaining: 300,
-          participant_count: 1,
-          participant_list: [],
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'joined',
+        ws_id: 'creator_ws_1',
+        participant_id: 'creator_ws_1',
+        is_creator: true,
+        seconds_remaining: 300,
+        participant_count: 1,
+        participant_list: [],
       });
 
       // Peer broadcast arrives WHILE creator's keypair generation is still pending
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'pubkey',
-          ws_id: 'late_peer_ws_1',
-          public_key: 'late_peer_pub_b64',
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'pubkey',
+        ws_id: 'late_peer_ws_1',
+        public_key: 'late_peer_pub_b64',
       });
 
       // Wrap shouldn't be called yet because key generation hasn't resolved
       expect(wrapSpy).not.toHaveBeenCalled();
 
       // Now resolve keypair generation
-      resolveKeyGen({
-        publicKey: { extractable: true },
-        privateKey: { extractable: false },
+      await act(async () => {
+        resolveKeyGen({
+          publicKey: { extractable: true },
+          privateKey: { extractable: false },
+        });
       });
 
       // Creator should deliver session_key to the peer who arrived during key generation!
@@ -605,25 +571,23 @@ describe('BurnChatPage Utilities & Security', () => {
       await waitFor(() => expect(mockWsInstances.length).toBeGreaterThan(0));
       const mockWs = mockWsInstances[0];
 
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'joined',
-          ws_id: 'user_1',
-          participant_id: 'user_1',
-          is_creator: false,
-          seconds_remaining: 10,
-          participant_count: 1,
-          participant_list: [],
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'joined',
+        ws_id: 'user_1',
+        participant_id: 'user_1',
+        is_creator: false,
+        seconds_remaining: 10,
+        participant_count: 1,
+        participant_list: [],
       });
 
       // Server sends destroyed frame
-      mockWs.onmessage({
-        data: JSON.stringify({ type: 'destroyed' }),
-      });
+      await emitWsMessage(mockWs, { type: 'destroyed' });
 
       // Server closes WS
-      mockWs.onclose({ code: 1000, reason: 'Session expired' });
+      await act(async () => {
+        mockWs.onclose({ code: 1000, reason: 'Session expired' });
+      });
 
       // Ensure no new WebSocket connection was created
       expect(mockWsInstances.length).toBe(1);
@@ -658,53 +622,45 @@ describe('BurnChatPage Utilities & Security', () => {
       let mockWs = mockWsInstances[0];
 
       // 1. Initial join with ws_id_1
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'joined',
-          ws_id: 'ws_id_1',
-          participant_id: 'ws_id_1',
-          is_creator: false,
-          seconds_remaining: 300,
-          participant_count: 1,
-          participant_list: [{ ws_id: 'creator_1', public_key: 'creator_pub' }],
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'joined',
+        ws_id: 'ws_id_1',
+        participant_id: 'ws_id_1',
+        is_creator: false,
+        seconds_remaining: 300,
+        participant_count: 1,
+        participant_list: [{ ws_id: 'creator_1', public_key: 'creator_pub' }],
       });
 
       // Receive a message sent by ws_id_1
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'message',
-          id: 'msg_1',
-          sender_id: 'ws_id_1',
-          sender_name: 'ReconnectingUser',
-          ciphertext: 'cipher_1',
-          iv: 'iv_1',
-          sent_at: new Date().toISOString(),
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'message',
+        id: 'msg_1',
+        sender_id: 'ws_id_1',
+        sender_name: 'ReconnectingUser',
+        ciphertext: 'cipher_1',
+        iv: 'iv_1',
+        sent_at: new Date().toISOString(),
       });
 
       // Deliver key so Bubble decrypts
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'session_key',
-          from_ws_id: 'creator_1',
-          wrapped_key: 'wrapped_key_1',
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'session_key',
+        from_ws_id: 'creator_1',
+        wrapped_key: 'wrapped_key_1',
       });
 
       await screen.findByText('My message before reconnect');
 
       // 2. Reconnect: server issues a new ws_id_2
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'joined',
-          ws_id: 'ws_id_2',
-          participant_id: 'ws_id_2',
-          is_creator: false,
-          seconds_remaining: 290,
-          participant_count: 1,
-          participant_list: [{ ws_id: 'creator_1', public_key: 'creator_pub' }],
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'joined',
+        ws_id: 'ws_id_2',
+        participant_id: 'ws_id_2',
+        is_creator: false,
+        seconds_remaining: 290,
+        participant_count: 1,
+        participant_list: [{ ws_id: 'creator_1', public_key: 'creator_pub' }],
       });
 
       // The message sent under ws_id_1 should STILL be recognized as "isMe" (no sender header rendered)
@@ -748,24 +704,20 @@ describe('BurnChatPage Utilities & Security', () => {
       await waitFor(() => expect(mockWsInstances.length).toBeGreaterThan(0));
       const mockWs = mockWsInstances[0];
 
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'joined',
-          ws_id: 'sender_ws_1',
-          participant_id: 'sender_ws_1',
-          is_creator: false,
-          seconds_remaining: 300,
-          participant_count: 2,
-          participant_list: [{ ws_id: 'creator_1', public_key: 'creator_pub' }],
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'joined',
+        ws_id: 'sender_ws_1',
+        participant_id: 'sender_ws_1',
+        is_creator: false,
+        seconds_remaining: 300,
+        participant_count: 2,
+        participant_list: [{ ws_id: 'creator_1', public_key: 'creator_pub' }],
       });
 
-      mockWs.onmessage({
-        data: JSON.stringify({
-          type: 'session_key',
-          from_ws_id: 'creator_1',
-          wrapped_key: 'key_1',
-        }),
+      await emitWsMessage(mockWs, {
+        type: 'session_key',
+        from_ws_id: 'creator_1',
+        wrapped_key: 'key_1',
       });
 
       await screen.findByText(/0123-4567-89AB-CDEF/);
@@ -781,7 +733,9 @@ describe('BurnChatPage Utilities & Security', () => {
       expect(encryptSpy).toHaveBeenCalledTimes(1);
 
       // Resolve encryption
-      resolveEncrypt({ ciphertext: 'ct_1', iv: 'iv_1' });
+      await act(async () => {
+        resolveEncrypt({ ciphertext: 'ct_1', iv: 'iv_1' });
+      });
 
       await waitFor(() => {
         expect(mockWs.send).toHaveBeenCalledWith(
@@ -802,20 +756,7 @@ describe('BurnChatPage Utilities & Security', () => {
         data: { exists: true, seconds_remaining: 300, participant_count: 2 },
       });
       originalWebSocket = globalThis.WebSocket;
-      globalThis.WebSocket = class MockWebSocket {
-        static OPEN = 1;
-        constructor(url) {
-          this.url = url;
-          this.readyState = 1;
-          this.send = vi.fn();
-          this.close = vi.fn();
-          mockWsInstances.push(this);
-          setTimeout(() => {
-            if (this.onopen) this.onopen();
-          }, 0);
-        }
-      };
-      globalThis.WebSocket.OPEN = 1;
+      globalThis.WebSocket = createMockWebSocketClass(mockWsInstances);
     });
 
     afterEach(() => {
@@ -854,6 +795,78 @@ describe('BurnChatPage Utilities & Security', () => {
 
       expect(mapClearSpy).toHaveBeenCalled();
       expect(setClearSpy).toHaveBeenCalled();
+    });
+
+    it('submits join on Enter inside Creator PIN input and preserves sessionKey across reconnect (BUG-009)', async () => {
+      const { act, render, screen, fireEvent, waitFor } = await import('@testing-library/react');
+      const genSkSpy = vi.spyOn(E2E, 'generateSessionKey').mockResolvedValue({ id: 'creator-sk-1' });
+      vi.spyOn(E2E, 'isAvailable').mockReturnValue(true);
+      vi.spyOn(E2E, 'generateKeyPair').mockResolvedValue({
+        publicKey: { extractable: true },
+        privateKey: { extractable: false },
+      });
+      vi.spyOn(E2E, 'exportPublicKey').mockResolvedValue('creator_pub');
+      vi.spyOn(E2E, 'sessionFingerprint').mockResolvedValue('0123456789ABCDEF');
+
+      const BurnChatPage = (await import('../components/BurnChatPage')).default;
+      render(<BurnChatPage token="creator-pin-token" />);
+
+      const nameInput = await screen.findByPlaceholderText(/Your name…/i);
+      fireEvent.change(nameInput, { target: { value: 'Creator' } });
+
+      const creatorChk = screen.getByLabelText(/I'm the creator/i);
+      fireEvent.click(creatorChk);
+
+      const pinInput = screen.getByPlaceholderText('XXXXXX');
+      fireEvent.change(pinInput, { target: { value: 'ABC123' } });
+      fireEvent.keyDown(pinInput, { key: 'Enter' });
+
+      await waitFor(() => expect(mockWsInstances.length).toBe(1));
+      const ws1 = mockWsInstances[0];
+
+      await act(async () => {
+        ws1.onmessage({
+          data: JSON.stringify({
+            type: 'joined',
+            ws_id: 'creator_ws_1',
+            participant_id: 'creator_ws_1',
+            is_creator: true,
+            seconds_remaining: 300,
+            participant_count: 1,
+            participant_list: [],
+          }),
+        });
+      });
+
+      await waitFor(() => expect(genSkSpy).toHaveBeenCalledTimes(1));
+
+      // Simulate transient WebSocket close & auto-reconnect
+      vi.useFakeTimers();
+      await act(async () => {
+        ws1.onclose({ code: 1006 });
+        vi.advanceTimersByTime(1600);
+      });
+      vi.useRealTimers();
+
+      await waitFor(() => expect(mockWsInstances.length).toBe(2));
+      const ws2 = mockWsInstances[1];
+      await act(async () => {
+        ws2.onmessage({
+          data: JSON.stringify({
+            type: 'joined',
+            ws_id: 'creator_ws_2',
+            participant_id: 'creator_ws_2',
+            is_creator: true,
+            seconds_remaining: 295,
+            participant_count: 1,
+            participant_list: [],
+          }),
+        });
+      });
+
+      await waitFor(() => expect(ws2.send).toHaveBeenCalledWith(expect.stringContaining('"type":"pubkey"')));
+      // Creator reused existing sessionKey — generateSessionKey was NOT called a second time
+      expect(genSkSpy).toHaveBeenCalledTimes(1);
     });
   });
 });

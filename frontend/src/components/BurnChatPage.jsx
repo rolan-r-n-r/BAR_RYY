@@ -168,7 +168,15 @@ function JoinScreen({ token, onJoin, error, infoState, joinSecsLeft, joinPartici
           {isCreator && (
             <div>
               <label style={{ fontSize:'0.875rem', fontWeight:600, color:T.textS, display:'block', marginBottom:'0.375rem' }}>Creator PIN</label>
-              <input className="input-field" placeholder="XXXXXX" value={pin} onChange={e=>setPin(e.target.value.toUpperCase().slice(0,6))} maxLength={6} style={{ fontFamily:T.mono, letterSpacing:'0.15em', fontSize:'1.125rem' }} />
+              <input
+                className="input-field"
+                placeholder="XXXXXX"
+                value={pin}
+                onChange={e=>setPin(e.target.value.toUpperCase().slice(0,6))}
+                onKeyDown={e=>e.key==='Enter'&&canJoin&&onJoin(name.trim(),isCreator?pin:null)}
+                maxLength={6}
+                style={{ fontFamily:T.mono, letterSpacing:'0.15em', fontSize:'1.125rem' }}
+              />
             </div>
           )}
 
@@ -548,6 +556,7 @@ export default function BurnChatPage({ token }) {
     isUnwrapping:       false,
     creatorWsId:        null,
   });
+  const creatorSessionKeyRef = useRef(null);
 
   // Direct SPA URL for user-facing share links: /chat/:token
   const shareUrl = `${window.location.origin}/chat/${token}`;
@@ -601,36 +610,36 @@ export default function BurnChatPage({ token }) {
     return () => clearInterval(id);
   }, [phase, token]);
 
-  /* pre-join local countdown — stops when user joins (joinCountRef cleared) */
+  /* pre-join local countdown — pure state updater; expiry side effects in effect below */
   useEffect(() => {
     if (joinSecsLeft === null || joinSecsLeft <= 0) return;
     joinCountRef.current = setInterval(() => {
-      setJoinSecsLeft(s => {
-        if (s <= 1) {
-          clearInterval(joinCountRef.current);
-          setInfoState('expired');
-          return 0;
-        }
-        return s - 1;
-      });
+      setJoinSecsLeft(s => (s <= 1 ? 0 : s - 1));
     }, 1000);
     return () => clearInterval(joinCountRef.current);
-  }, [joinSecsLeft !== null]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [joinSecsLeft !== null && joinSecsLeft > 0]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (joinSecsLeft === 0 && phase !== 'chat') {
+      clearInterval(joinCountRef.current);
+      setInfoState('expired');
+    }
+  }, [joinSecsLeft, phase]);
 
   /* local countdown tick for in-chat timer (server is authoritative) */
   useEffect(() => {
     if (secsLeft === null || secsLeft <= 0) return;
     countRef.current = setInterval(() => {
-      setSecsLeft(s => {
-        if (s <= 1) {
-          clearInterval(countRef.current);
-          return 0;
-        }
-        return s - 1;
-      });
+      setSecsLeft(s => (s <= 1 ? 0 : s - 1));
     }, 1000);
     return () => clearInterval(countRef.current);
-  }, [secsLeft !== null]);
+  }, [secsLeft !== null && secsLeft > 0]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (secsLeft === 0) {
+      clearInterval(countRef.current);
+    }
+  }, [secsLeft]);
 
   const addSysMsg = useCallback((text) => {
     setMessages(prev => [...prev, { type:'system', text, sent_at: new Date().toISOString(), id: Math.random().toString(36) }]);
@@ -640,6 +649,7 @@ export default function BurnChatPage({ token }) {
   useEffect(() => () => {
     clearInterval(pingRef.current);
     clearInterval(joinCountRef.current);
+    clearInterval(countRef.current);
     clearTimeout(reconnectRef.current.timeoutId);
     wsRef.current?.close();
   }, []);
@@ -647,6 +657,7 @@ export default function BurnChatPage({ token }) {
   /* in-memory cryptographic key scrubbing on unmount */
   useEffect(() => {
     return () => {
+      creatorSessionKeyRef.current = null;
       if (e2eRef.current) {
         e2eRef.current.keyPair = null;
         e2eRef.current.sessionKey = null;
@@ -830,8 +841,10 @@ export default function BurnChatPage({ token }) {
               ws.send(JSON.stringify({ type: 'pubkey', public_key: pubKeyB64 }));
 
               if (data.is_creator) {
-                // 3a. Creator: generate the shared AES-GCM-256 session key.
-                const sk = await E2E.generateSessionKey();
+                // 3a. Creator: reuse prior sessionKey across transient reconnects if present,
+                //     otherwise generate a fresh AES-GCM-256 session key (BUG-009).
+                const sk = creatorSessionKeyRef.current || await E2E.generateSessionKey();
+                creatorSessionKeyRef.current = sk;
                 if (wsRef.current !== currentWs) return;
                 e2eRef.current.sessionKey = sk;
                 e2eRef.current.creatorWsId = myId;
@@ -976,6 +989,7 @@ export default function BurnChatPage({ token }) {
 
         case 'destroyed':
           destroyedRef.current = true;
+          creatorSessionKeyRef.current = null;
           clearTimeout(reconnectRef.current.timeoutId);
           clearInterval(pingRef.current);
           clearInterval(countRef.current);
