@@ -132,3 +132,16 @@ def test_get_bar_file_path_negative_cases(file_service_tmp, bad_bar_id):
     """Verify get_bar_file_path rejects non-UUID4 strings, path traversals, and non-existent files."""
     resolved = file_service_tmp.get_bar_file_path(bad_bar_id)
     assert resolved is None
+
+
+def test_configured_dirs_are_absolute_and_anchored_to_base_dir():
+    """BE-003: upload_dir and generated_dir must anchor relative paths to BASE_DIR across modules."""
+    from core import config
+    from services import cleanup
+
+    assert os.path.isabs(config.settings.upload_dir)
+    assert os.path.isabs(config.settings.generated_dir)
+    assert config.resolve_dir_path("uploads") == os.path.abspath(os.path.join(config.BASE_DIR, "uploads"))
+    assert config.resolve_dir_path("generated") == os.path.abspath(os.path.join(config.BASE_DIR, "generated"))
+    assert cleanup.UPLOAD_DIR == config.settings.upload_dir
+    assert cleanup.GENERATED_DIR == config.settings.generated_dir

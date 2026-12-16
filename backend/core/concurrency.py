@@ -12,10 +12,23 @@ from typing import Iterator
 # ---------------------------------------------------------------------------
 # Each decrypt holds ~2× file_size in RAM (encrypted + decrypted buffers).
 # Each encrypt holds ~2× file_size (plaintext + encrypted bar_data).
-# With max_file_size = 50 MB, 10 concurrent operations ≈ 1 GB peak memory.
+# With max_file_size = 50 MB, 10 concurrent operations ≈ 1 GB peak memory;
+# starter/free 512 MB containers should configure MAX_CONCURRENT_DECRYPTS=2 or 3.
 #
 # Configurable via the MAX_CONCURRENT_DECRYPTS environment variable.
-MAX_CONCURRENT_DECRYPTS: int = int(os.getenv("MAX_CONCURRENT_DECRYPTS", "10"))
+def parse_max_concurrent_decrypts(raw: str | None = None, default: int = 10) -> int:
+    """Parse MAX_CONCURRENT_DECRYPTS safely with positive integer validation."""
+    value = raw if raw is not None else os.getenv("MAX_CONCURRENT_DECRYPTS")
+    if value is None or not value.strip():
+        return default
+    try:
+        parsed = int(value.strip())
+    except ValueError:
+        return default
+    return parsed if parsed >= 1 else default
+
+
+MAX_CONCURRENT_DECRYPTS: int = parse_max_concurrent_decrypts()
 
 decrypt_semaphore: asyncio.Semaphore = asyncio.Semaphore(MAX_CONCURRENT_DECRYPTS)
 

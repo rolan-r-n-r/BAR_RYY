@@ -19,6 +19,8 @@ services:
         value: bar_rnr@outlook.com
       - key: FROM_NAME
         value: BAR Web - Secure File Sharing
+      - key: MAX_CONCURRENT_DECRYPTS
+        value: "3"  # Bounds concurrent ~2x50MB memory buffers (~300MB peak) on 512MB containers
       # Optional: configure trusted proxy CIDRs when behind a reverse proxy / load balancer.
       # Generic RFC 1918 subnets are not trusted by default to prevent IP spoofing.
       # - key: TRUSTED_PROXY_CIDRS

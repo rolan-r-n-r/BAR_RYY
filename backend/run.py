@@ -23,12 +23,8 @@ if __name__ == "__main__":
     # Render / Railway / Fly.io all inject PORT automatically.
     port = int(os.getenv("PORT", 8000))
 
-    # Detect production by IS_PRODUCTION flag OR the RENDER env-var that
-    # Render injects automatically — consistent with app.py and security.py.
-    is_prod = (
-        os.getenv("IS_PRODUCTION", "").lower() == "true"
-        or bool(os.getenv("RENDER"))
-    )
+    from core.config import is_production_env
+    is_prod = is_production_env()
     env_label = "Production" if is_prod else "Development"
 
     print(f"🚀 Starting BAR Web API on port {port}")

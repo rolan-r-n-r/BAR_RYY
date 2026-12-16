@@ -84,31 +84,8 @@ app = FastAPI(
 )
 
 
-# ---------------------------------------------------------------------------
-# ProxyHeadersMiddleware — MUST be added first (outermost layer)
-# ---------------------------------------------------------------------------
-# Uvicorn's built-in middleware rewrites request.client.host to the real
-# client IP extracted from X-Forwarded-For, but *only* when the direct TCP
-# peer is in the trusted_hosts list.  Connections from any other host are
-# left as-is (request.client.host = actual peer), so attackers who connect
-# directly cannot inject a spoofed IP via that header.
-#
-# TRUSTED_PROXY_CIDRS env-var controls which CIDRs are trusted (same value
-# read by services/analytics.py).  Defaults to Render's LB ranges.
-# Set to 'none' to disable entirely (e.g. for local dev without a proxy).
-_raw_cidrs = os.getenv("TRUSTED_PROXY_CIDRS", "").strip()
-_trusted_hosts: list[str] = []
-if _raw_cidrs.lower() != "none":
-    if _raw_cidrs:
-        _trusted_hosts = [c.strip() for c in _raw_cidrs.split(",") if c.strip()]
-    else:
-        _trusted_hosts = ["127.0.0.1", "::1"]
-
-if _trusted_hosts:
-    app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=_trusted_hosts)
-    logger.info("ProxyHeadersMiddleware enabled — trusted_hosts=%s", _trusted_hosts)
-else:
-    logger.info("ProxyHeadersMiddleware disabled (TRUSTED_PROXY_CIDRS=none)")
+# Register routers (ProxyHeadersMiddleware is registered below as the LAST
+# middleware so Starlette's LIFO stack places it outermost).
 
 
 # ---------------------------------------------------------------------------
@@ -197,6 +174,31 @@ async def add_security_headers_middleware(request: Request, call_next):
     return security.add_security_headers(response)
 
 
+# ---------------------------------------------------------------------------
+# ProxyHeadersMiddleware — MUST be added LAST (outermost layer in LIFO stack)
+# ---------------------------------------------------------------------------
+# Starlette's add_middleware() wraps existing middleware (LIFO), so adding
+# ProxyHeadersMiddleware last ensures request.client.host and url.scheme are
+# rewritten from trusted proxies BEFORE CORS, CSRFGuard, security headers,
+# or route handlers inspect them.
+#
+# TRUSTED_PROXY_CIDRS env-var controls which CIDRs are trusted (same value
+# read by services/analytics.py).  Set to 'none' to disable entirely.
+_raw_cidrs = os.getenv("TRUSTED_PROXY_CIDRS", "").strip()
+_trusted_hosts: list[str] = []
+if _raw_cidrs.lower() != "none":
+    if _raw_cidrs:
+        _trusted_hosts = [c.strip() for c in _raw_cidrs.split(",") if c.strip()]
+    else:
+        _trusted_hosts = ["127.0.0.1", "::1"]
+
+if _trusted_hosts:
+    app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=_trusted_hosts)
+    logger.info("ProxyHeadersMiddleware enabled — trusted_hosts=%s", _trusted_hosts)
+else:
+    logger.info("ProxyHeadersMiddleware disabled (TRUSTED_PROXY_CIDRS=none)")
+
+
 
 
 
@@ -252,11 +254,8 @@ if __name__ == "__main__":
     # the entrypoint instead of run.py, which would silently start with the
     # wrong host, wrong port, and no workers configuration.
     # -----------------------------------------------------------------------
-    _is_prod = (
-        os.getenv("IS_PRODUCTION", "").lower() == "true"
-        or bool(os.getenv("RENDER"))       # Render sets this automatically
-    )
-    if _is_prod:
+    from core.config import is_production_env
+    if is_production_env():
         print(
             "\n❌  Direct launch via 'python app.py' is not allowed in production.\n"
             "    Use the canonical entry point instead:\n"

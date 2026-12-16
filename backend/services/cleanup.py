@@ -33,14 +33,15 @@ import asyncio
 from datetime import datetime, timezone, timedelta
 
 from core import database, security as _security
+from core.config import settings
 from services import chat_service as _chat_service
 from services.otp_service import otp_service
 
 logger = logging.getLogger(__name__)
 
-# Directories — must match file_service.py and core/config.py.
-UPLOAD_DIR = "uploads"
-GENERATED_DIR = "generated"
+# Directories — anchored identically to settings.upload_dir and settings.generated_dir.
+UPLOAD_DIR = settings.upload_dir
+GENERATED_DIR = settings.generated_dir
 
 # Age threshold for temporary uploads (seconds).  Uploads older than this
 # are considered stale and eligible for deletion.

@@ -15,6 +15,21 @@ load_dotenv()
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def parse_bool_env(name: str, default: bool = False) -> bool:
+    """Parse a boolean environment variable strictly (only true/1/yes are truthy)."""
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ("true", "1", "yes")
+
+
+def is_production_env() -> bool:
+    """Return True when IS_PRODUCTION is explicitly true or RENDER is enabled (not falsy)."""
+    render_raw = os.getenv("RENDER", "").strip().lower()
+    render_enabled = bool(render_raw) and render_raw not in ("false", "0", "no", "off")
+    return parse_bool_env("IS_PRODUCTION") or render_enabled
+
+
 def resolve_sqlite_db_path(database_url: str, base_dir: str = BASE_DIR) -> str:
     """
     Derive an absolute filesystem path for a SQLite database URL.
@@ -35,6 +50,13 @@ def resolve_sqlite_db_path(database_url: str, base_dir: str = BASE_DIR) -> str:
     return os.path.abspath(os.path.join(base_dir, raw_path))
 
 
+def resolve_dir_path(raw_path: str, base_dir: str = BASE_DIR) -> str:
+    """Anchor relative directory paths against base_dir so CWD never splits runtime state."""
+    if os.path.isabs(raw_path):
+        return os.path.abspath(raw_path)
+    return os.path.abspath(os.path.join(base_dir, raw_path))
+
+
 class Settings(BaseSettings):
     """Application settings loaded from environment variables."""
     
@@ -42,11 +64,11 @@ class Settings(BaseSettings):
     app_name: str = "BAR Web API"
     app_version: str = "1.0"
     debug: bool = False
-    is_production: bool = False
+    is_production: bool = is_production_env()
     
-    # Directories
-    upload_dir: str = "uploads"
-    generated_dir: str = "generated"
+    # Directories (anchored to BASE_DIR when relative)
+    upload_dir: str = resolve_dir_path(os.getenv("UPLOAD_DIR", "uploads"))
+    generated_dir: str = resolve_dir_path(os.getenv("GENERATED_DIR", "generated"))
     
     # CORS
     frontend_url: str = os.getenv("FRONTEND_URL", "")
@@ -76,12 +98,12 @@ class Settings(BaseSettings):
     redis_url: str = os.getenv("REDIS_URL", "")
     
     # 2FA
-    require_2fa: bool = os.getenv("REQUIRE_2FA", "false").lower() == "true"
+    require_2fa: bool = parse_bool_env("REQUIRE_2FA")
 
     # Geolocation
     # Set ENABLE_GEOLOCATION=false to fully disable IP geolocation lookups
     # (saves external API quota on low-budget or self-hosted deployments).
-    enable_geolocation: bool = os.getenv("ENABLE_GEOLOCATION", "true").lower() == "true"
+    enable_geolocation: bool = parse_bool_env("ENABLE_GEOLOCATION", True)
     
     @property
     def allowed_origins_dev(self) -> List[str]:
@@ -128,7 +150,7 @@ class Settings(BaseSettings):
         """
         return (
             self.allowed_origins_production
-            if self.is_production
+            if (self.is_production or is_production_env())
             else self.allowed_origins_dev
         )
     
