@@ -1,20 +1,19 @@
 """Encryption and BAR file management service."""
 import os
 import uuid
-import base64
+import asyncio
 import secrets
 import logging
 from typing import Optional, Tuple, Dict, Any, List
-from datetime import datetime
 from fastapi import HTTPException
-
-logger = logging.getLogger(__name__)
 
 from utils import crypto_utils
 from storage import client_storage
 from storage import server_storage
 from core import database
 from core.config import settings
+
+logger = logging.getLogger(__name__)
 
 
 class EncryptionService:
@@ -56,89 +55,66 @@ class EncryptionService:
         Returns:
             Dictionary with BAR file information
         """
-        # Calculate file hash
-        file_hash = crypto_utils.calculate_file_hash(file_data)
-
-        # Create metadata based on storage mode
-        if storage_mode == 'server':
-            metadata = server_storage.create_server_metadata(
-                filename=filename,
-                max_views=max_views,
-                expiry_minutes=expiry_minutes,
-                password_protected=bool(password),
-                webhook_url=webhook_url,
-                view_only=view_only,
-                view_refresh_minutes=view_refresh_minutes,
-                auto_refresh_seconds=auto_refresh_seconds
-            )
-        else:
-            metadata = client_storage.create_client_metadata(
-                filename=filename,
-                expiry_minutes=expiry_minutes,
-                password_protected=bool(password),
-                webhook_url=webhook_url,
-                view_only=view_only
-            )
-
-        # NOTE: password_hash is intentionally NOT stored in metadata.
-        # Password correctness is verified exclusively via PBKDF2-HMAC-SHA256
-        # key derivation + the structural HMAC signature on every access.
-        # Storing a hash — even a salted/slow one — in the plaintext header
-        # creates an offline crack oracle for anyone who possesses the file.
-        metadata["file_hash"] = file_hash
-        
-        # Create .BAR file
-        if password:
-            # Password-derived encryption
-            bar_data, salt, key = crypto_utils.encrypt_and_pack_with_password(
-                file_data,
-                metadata,
-                password
-            )
-        else:
-            # No password: Use random key
-            key = crypto_utils.generate_key()
-            encrypted_data = crypto_utils.encrypt_file(file_data, key)
-            bar_data = crypto_utils.pack_bar_file(encrypted_data, metadata, key)
-        
-        # Generate unique BAR ID.
-        # The filename is the full UUID token — no user-supplied name component.
-        # Rationale:
-        #   - The old pattern "{original_name}_{bar_id[:8]}.bar" embedded a
-        #     user-controlled string directly into the filesystem path, creating
-        #     a path-injection surface and forcing get_bar_file_path() to
-        #     scan the directory with only 8 hex chars (C-05).
-        #   - Using the full UUID as the sole name component mirrors the
-        #     server-side convention (client-storage files were already renamed
-        #     to "{access_token}.bar" inside create_server_side_file), so both
-        #     storage modes now share a single, consistent on-disk naming scheme.
-        #   - The original display filename is preserved inside the BAR
-        #     container's encrypted metadata and is surfaced via the
-        #     Content-Disposition header on download — nothing is lost.
         bar_id = str(uuid.uuid4())
         bar_filename = f"{bar_id}.bar"
         bar_path = os.path.join(self.generated_dir, bar_filename)
 
-        # Save .bar file atomically: write to a temporary file first, then
-        # rename into place.  This prevents a half-written .bar from appearing
-        # at bar_path if the process is killed, the disk fills, or the write
-        # raises mid-way.  os.replace() is atomic on both POSIX and NTFS (same
-        # volume), so concurrent readers never see a partial file.
-        tmp_path = bar_path + ".tmp"
-        try:
-            with open(tmp_path, "wb") as f:
-                f.write(bar_data)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp_path, bar_path)
-        except BaseException:
-            # Clean up the temp file on ANY failure (including KeyboardInterrupt
-            # and SystemExit) so no partial artefacts linger on disk.
+        # Offload CPU-heavy PBKDF2/Fernet encryption + synchronous fsync write to
+        # a worker thread so the asyncio event loop remains responsive (PERF-001).
+        def _seal_and_write() -> Tuple[Dict[str, Any], bytes]:
+            file_hash = crypto_utils.calculate_file_hash(file_data)
+
+            if storage_mode == 'server':
+                meta = server_storage.create_server_metadata(
+                    filename=filename,
+                    max_views=max_views,
+                    expiry_minutes=expiry_minutes,
+                    password_protected=bool(password),
+                    webhook_url=webhook_url,
+                    view_only=view_only,
+                    view_refresh_minutes=view_refresh_minutes,
+                    auto_refresh_seconds=auto_refresh_seconds,
+                )
+            else:
+                meta = client_storage.create_client_metadata(
+                    filename=filename,
+                    expiry_minutes=expiry_minutes,
+                    password_protected=bool(password),
+                    webhook_url=webhook_url,
+                    view_only=view_only,
+                )
+
+            # NOTE: password_hash is intentionally NOT stored in metadata.
+            meta["file_hash"] = file_hash
+
+            if password:
+                packed, _salt, _key = crypto_utils.encrypt_and_pack_with_password(
+                    file_data,
+                    meta,
+                    password,
+                )
+            else:
+                key = crypto_utils.generate_key()
+                encrypted_data = crypto_utils.encrypt_file(file_data, key)
+                packed = crypto_utils.pack_bar_file(encrypted_data, meta, key)
+
+            tmp_path = bar_path + ".tmp"
             try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
-            raise
+                with open(tmp_path, "wb") as f:
+                    f.write(packed)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp_path, bar_path)
+            except BaseException:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+                raise
+
+            return meta, packed
+
+        metadata, bar_data = await asyncio.to_thread(_seal_and_write)
         
         return {
             "bar_id": bar_id,
@@ -183,19 +159,35 @@ class EncryptionService:
         token_bar_path = os.path.join(self.generated_dir, token_bar_filename)
 
         # Rename the bar file to use token
-        os.rename(bar_result["bar_path"], token_bar_path)
+        try:
+            os.rename(bar_result["bar_path"], token_bar_path)
+        except Exception:
+            if os.path.exists(bar_result["bar_path"]):
+                crypto_utils.delete_file(bar_result["bar_path"])
+            raise
 
         # Save file record to database — store the HASH, not the raw key.
-        await database.db.create_file_record(
-            token=access_token,
-            filename=filename,
-            bar_filename=token_bar_filename,
-            file_path=token_bar_path,
-            metadata=bar_result["metadata"],
-            require_otp=require_otp,
-            otp_emails=otp_emails,
-            analytics_key_hash=analytics_key_hash,
-        )
+        try:
+            record_created = await database.db.create_file_record(
+                token=access_token,
+                filename=filename,
+                bar_filename=token_bar_filename,
+                file_path=token_bar_path,
+                metadata=bar_result["metadata"],
+                require_otp=require_otp,
+                otp_emails=otp_emails,
+                analytics_key_hash=analytics_key_hash,
+            )
+        except Exception:
+            if os.path.exists(token_bar_path):
+                crypto_utils.delete_file(token_bar_path)
+            raise
+
+        if not record_created:
+            if os.path.exists(token_bar_path):
+                crypto_utils.delete_file(token_bar_path)
+            logger.error("Aborting server-side seal token=%.8s…: database insert returned False", access_token)
+            raise RuntimeError("Failed to persist server-side file record")
         
         logger.info("Server-side file created token=%.8s…", access_token)
         
@@ -240,8 +232,8 @@ class EncryptionService:
         Raises:
             HTTPException: If decryption fails or file integrity check fails
         """
-        # Unpack BAR file
-        password_to_use = password.strip() if password and password.strip() else None
+        # Unpack BAR file (preserve password whitespace verbatim to match create_bar_file)
+        password_to_use = password if password and password.strip() else None
 
         try:
             encrypted_data, metadata, key, salt = crypto_utils.unpack_bar_file(
@@ -275,7 +267,7 @@ class EncryptionService:
         # Decrypt file content
         try:
             decrypted_data = crypto_utils.decrypt_file(encrypted_data, key)
-        except Exception as e:
+        except Exception:
             raise HTTPException(
                 status_code=500,
                 detail="Decryption failed - invalid key or corrupted file"

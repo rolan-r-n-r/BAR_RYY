@@ -1,6 +1,7 @@
 """Seal endpoints for creating BAR files."""
 import os
 import base64
+import asyncio
 import logging
 from fastapi import APIRouter, Request, Depends, HTTPException
 from fastapi.responses import JSONResponse, FileResponse
@@ -9,12 +10,18 @@ from models.schemas import SealRequest
 from core import security
 from services.file_service import FileService
 from services.encryption_service import EncryptionService
+from services import otp_service
 from api.dependencies import get_file_service_dep, get_encryption_service_dep, get_database
 from utils import crypto_utils
 from core.concurrency import decrypt_semaphore
 
 
 logger = logging.getLogger(__name__)
+
+def _read_file_bytes(path: str) -> bytes:
+    with open(path, "rb") as f:
+        return f.read()
+
 
 router = APIRouter()
 
@@ -29,7 +36,14 @@ async def seal_container(
     """Seal the file with encryption and rules, generate .bar file."""
     try:
         # Rate limit
-        security.check_rate_limit(req, limit=10)
+        security.check_rate_limit(req, limit=security.RATE_LIMITS["/seal"])
+
+        # Refuse sealing behind 2FA if email delivery cannot send OTPs (BUG-006)
+        if request.require_otp and not otp_service.is_email_configured():
+            raise HTTPException(
+                status_code=503,
+                detail="Two-factor authentication (2FA) is unavailable: email delivery is not configured on this server.",
+            )
         
         # Resolve the uploaded file by its opaque temp_filename token.
         # This is an exact-path lookup — no directory scan, no suffix match.
@@ -52,8 +66,7 @@ async def seal_container(
         # Encryption holds ~2× file_size in RAM (plaintext + encrypted).
         await decrypt_semaphore.acquire()
         try:
-            with open(uploaded_file, "rb") as f:
-                file_data = f.read()
+            file_data = await asyncio.to_thread(_read_file_bytes, uploaded_file)
             
             bar_result = await encryption_service.create_bar_file(
                 file_data=file_data,
@@ -174,7 +187,7 @@ async def download_bar(
     """
     try:
         # Rate-limit callers to prevent bar_id enumeration (matches /info/).
-        security.check_rate_limit(req, limit=30)
+        security.check_rate_limit(req, limit=security.RATE_LIMITS["/download/"])
 
         # get_bar_file_path validates UUID4 format, constructs the path
         # deterministically, applies a path-traversal containment guard, and
@@ -203,13 +216,16 @@ async def download_bar(
         # Fall back to the UUID-based name if metadata is unreadable.
         download_filename = os.path.basename(bar_file)  # safe fallback
         try:
-            with open(bar_file, "rb") as f:
-                bar_bytes = f.read()
+            bar_bytes = await asyncio.to_thread(_read_file_bytes, bar_file)
             raw_meta = crypto_utils.peek_bar_metadata(bar_bytes)
+            if raw_meta.get("storage_mode") == "server":
+                raise HTTPException(status_code=404, detail="Not found")
             original_filename = raw_meta.get("filename", "")
             if original_filename:
                 stem = os.path.splitext(original_filename)[0]
                 download_filename = f"{stem}.bar"
+        except HTTPException:
+            raise
         except Exception:
             # If metadata is unreadable (corrupt file, etc.) fall back silently.
             pass
@@ -233,6 +249,7 @@ async def get_bar_info(
     req: Request,
     bar_id: str,
     file_service: FileService = Depends(get_file_service_dep),
+    db=Depends(get_database),
 ):
     """Return a minimal, pre-decryption metadata preview for a BAR container.
 
@@ -283,8 +300,7 @@ async def get_bar_info(
     """
     try:
         # Rate-limit anonymous callers to prevent bar_id enumeration.
-        # 30 req/min is generous for a human user, restrictive for a bot.
-        security.check_rate_limit(req, limit=30)
+        security.check_rate_limit(req, limit=security.RATE_LIMITS["/info/"])
 
         # get_bar_file_path validates UUID4 format, constructs the path
         # deterministically, applies a path-traversal containment guard, and
@@ -297,9 +313,12 @@ async def get_bar_info(
         if not bar_file or not os.path.exists(bar_file):
             raise HTTPException(status_code=404, detail="BAR file not found")
 
-        # Read the raw .bar bytes — header-only parse follows.
-        with open(bar_file, "rb") as f:
-            bar_data = f.read()
+        # Server-side files must not expose metadata via the client /info/ probe.
+        if await db.get_file_record(bar_id):
+            raise HTTPException(status_code=404, detail="Not found")
+
+        # Read the raw .bar bytes off the event loop — header-only parse follows.
+        bar_data = await asyncio.to_thread(_read_file_bytes, bar_file)
 
         # peek_bar_metadata() decodes ONLY the plaintext header section.
         # It does NOT derive any key, NOT verify any HMAC, and NOT decrypt
@@ -326,6 +345,9 @@ async def get_bar_info(
                 status_code=422,
                 detail="BAR file header is unreadable or corrupt."
             )
+
+        if metadata.get("storage_mode") == "server":
+            raise HTTPException(status_code=404, detail="Not found")
 
         # Return the minimal UX-essential subset.
         # Fields deliberately excluded: max_views, current_views,

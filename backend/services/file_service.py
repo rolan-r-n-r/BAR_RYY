@@ -4,11 +4,14 @@ import re
 import uuid
 import json
 import base64
+import asyncio
 import logging
 from io import BytesIO
 from datetime import datetime, timezone
 from typing import Optional, Tuple
 from fastapi import UploadFile, HTTPException
+from core.config import settings
+from core import security
 
 logger = logging.getLogger(__name__)
 
@@ -21,9 +24,6 @@ try:
     PIL_AVAILABLE = True
 except ImportError:
     PIL_AVAILABLE = False
-
-from core.config import settings
-from core import security
 
 
 # UUID4 format: 8-4-4-4-12 hex digits, version nibble = 4,
@@ -102,15 +102,15 @@ class FileService:
                         status_code=413,
                         detail=f"File too large. Maximum size is {settings.max_file_size // (1024*1024)}MB"
                     )
-                buffer.write(chunk)
+                await asyncio.to_thread(buffer.write, chunk)
 
         # Write tamper-resistant sidecar with the authoritative server-generated
         # upload timestamp.  This is used by cleanup_old_uploads() instead of
         # os.path.getmtime() (E-07: mtime is user-controllable via touch -t).
-        self._write_upload_meta(file_id, safe_filename)
+        await asyncio.to_thread(self._write_upload_meta, file_id, safe_filename)
 
         # Generate preview
-        preview_data = self.generate_preview(temp_path, file.content_type)
+        preview_data = await asyncio.to_thread(self.generate_preview, temp_path, file.content_type)
 
         return file_id, safe_filename, file_size, preview_data
 

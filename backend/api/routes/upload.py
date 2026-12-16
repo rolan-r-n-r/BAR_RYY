@@ -4,7 +4,6 @@ from fastapi import APIRouter, File, UploadFile, Request, Depends, HTTPException
 from fastapi.responses import JSONResponse
 
 from core import security
-from core.config import settings
 from services.file_service import FileService
 from api.dependencies import get_file_service_dep
 from storage import client_storage
@@ -24,7 +23,7 @@ async def upload_file(
     """Upload a file temporarily."""
     try:
         # Rate limiting
-        security.check_rate_limit(request, limit=10)
+        security.check_rate_limit(request, limit=security.RATE_LIMITS["/upload"])
         
         # Save uploaded file (includes validation)
         file_id, safe_filename, file_size, preview_data = await file_service.save_uploaded_file(file)

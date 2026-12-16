@@ -12,7 +12,7 @@ from core import security
 from core.config import settings
 from services.file_service import FileService
 from services.encryption_service import EncryptionService
-from api.dependencies import get_file_service_dep, get_encryption_service_dep
+from api.dependencies import get_file_service_dep, get_encryption_service_dep, get_database
 from utils import crypto_utils
 from storage import client_storage
 from services import analytics
@@ -30,7 +30,7 @@ router = APIRouter()
 # human use-case while making automated dictionary attacks impractical even
 # before the PBKDF2 cost is factored in.
 
-_DECRYPT_RATE_LIMIT = 10  # requests per 60-second window per IP
+_DECRYPT_RATE_LIMIT = security.RATE_LIMITS["/decrypt/"]  # requests per 60-second window per IP
 
 
 
@@ -41,7 +41,8 @@ async def decrypt_bar(
     request: DecryptRequest,
     req: Request,                                          # needed for IP + rate-limiting
     file_service: FileService = Depends(get_file_service_dep),
-    encryption_service: EncryptionService = Depends(get_encryption_service_dep)
+    encryption_service: EncryptionService = Depends(get_encryption_service_dep),
+    db=Depends(get_database)
 ):
     """
     [DEPRECATED] Legacy endpoint for decrypting .bar files stored directly on disk.
@@ -82,6 +83,12 @@ async def decrypt_bar(
         if not bar_file or not os.path.exists(bar_file):
             raise HTTPException(status_code=404, detail="BAR file not found or already destroyed")
 
+        # Server-side files have a bar_files DB row (token == bar_id) and must
+        # only be served via /share/{token}, which enforces OTP 2FA, view limits,
+        # expiry, password, and access logging.
+        if await db.get_file_record(bar_id):
+            raise HTTPException(status_code=404, detail="Not found")
+
         # ------------------------------------------------------------------ #
         # 3. Read file data                                                    #
         # ------------------------------------------------------------------ #
@@ -89,10 +96,13 @@ async def decrypt_bar(
         # lock while updating the view count or zeroing the file. Retry briefly
         # on PermissionError/OSError before concluding the read failed.
         bar_data = None
+        def _read_bar_bytes(path: str) -> bytes:
+            with open(path, "rb") as f:
+                return f.read()
+
         for _ in range(20):
             try:
-                with open(bar_file, "rb") as f:
-                    bar_data = f.read()
+                bar_data = await asyncio.to_thread(_read_bar_bytes, bar_file)
                 break
             except FileNotFoundError:
                 raise HTTPException(status_code=410, detail="File not found or already destroyed")
@@ -107,6 +117,11 @@ async def decrypt_bar(
                 except (PermissionError, OSError):
                     await asyncio.sleep(0.02)
             raise HTTPException(status_code=410, detail="File not found or already destroyed")
+
+        # Defense-in-depth: never decrypt server-mode containers via this legacy
+        # client-side endpoint even if the DB record lookup missed a destroyed row.
+        if _peek_metadata(bar_data).get("storage_mode") == "server":
+            raise HTTPException(status_code=404, detail="Not found")
 
         # ------------------------------------------------------------------ #
         # 4. Brute-force check + progressive delay                            #
@@ -137,7 +152,9 @@ async def decrypt_bar(
 
         await decrypt_semaphore.acquire()
         try:
-            decrypted_data, metadata, key, _enc, _salt = encryption_service.decrypt_bar_file(bar_data, password_to_use)
+            decrypted_data, metadata, key, _enc, _salt = await asyncio.to_thread(
+                encryption_service.decrypt_bar_file, bar_data, password_to_use
+            )
         except HTTPException as decrypt_exc:
             security.record_password_attempt(client_ip, False, bar_id)
 
@@ -414,7 +431,7 @@ async def decrypt_uploaded_bar_file(
     """Decrypt a .bar file that was uploaded directly (processed in-memory, view limits not enforced)."""
     try:
         # Rate limit
-        security.check_rate_limit(req, limit=20)
+        security.check_rate_limit(req, limit=security.RATE_LIMITS["/decrypt-upload"])
         
         # Basic file validation — guard None filename before calling .lower()
         if not file.filename or not file.filename.lower().endswith('.bar'):
@@ -446,7 +463,7 @@ async def decrypt_uploaded_bar_file(
                     'Previous failed attempts: %d for file token %s — applying delay',
                     failed_count, file_token,
                 )
-        except HTTPException as e:
+        except HTTPException:
             logger.warning('IP %s is locked out for file token %s', client_ip, file_token)
             raise
         
@@ -455,7 +472,9 @@ async def decrypt_uploaded_bar_file(
         
         await decrypt_semaphore.acquire()
         try:
-            decrypted_data, metadata, key, _enc, _salt = encryption_service.decrypt_bar_file(bar_data, password_to_use)
+            decrypted_data, metadata, key, _enc, _salt = await asyncio.to_thread(
+                encryption_service.decrypt_bar_file, bar_data, password_to_use
+            )
         except HTTPException as e:
             security.record_password_attempt(client_ip, False, file_token)
 
