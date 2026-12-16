@@ -19,8 +19,8 @@ import unicodedata
 import socket
 import ipaddress
 import logging
-from typing import Dict, Optional
-from core.config import settings
+from typing import Optional
+from core.config import settings, is_production_env
 
 try:
     import redis
@@ -186,10 +186,16 @@ ALLOWED_FILE_EXTENSIONS = {
 RATE_LIMITS = {
     "/upload": 10,
     "/seal": 10,
+    "/download/": 30,
     "/info/": 30,          # public metadata probe — header-only, no crypto work
     "/decrypt/": 10,       # client-side decrypt — kept low: each hit triggers PBKDF2
     "/decrypt-upload": 20,
+    "/request-otp/": 5,
+    "/verify-otp/": 10,
     "/share/": 30,
+    "/analytics/": 30,
+    "/chat/create": 5,
+    "/chat/*/info": 30,
 }
 
 
@@ -199,10 +205,10 @@ def validate_filename(filename: str) -> bool:
 
     Security guarantees:
       - Enforces length ceiling (MAX_FILENAME_LENGTH = 255).
-      - Rejects directory traversal tokens ('..', '/', '\\').
+      - Rejects directory traversal tokens ('..', '/', '\\') and control chars.
       - Rejects null bytes ('\\x00') to prevent poisoning C-level filesystem calls.
-      - Enforces regex allowlist: only alphanumeric characters, spaces, dots,
-        dashes, underscores, parentheses, and square brackets are permitted.
+      - Enforces regex allowlist matching frontend upload validation while
+        blocking quotes and shell metacharacters.
 
     Args:
         filename: Raw filename string from client request or upload header.
@@ -217,12 +223,12 @@ def validate_filename(filename: str) -> bool:
     if '..' in filename or '/' in filename or '\\' in filename:
         return False
     
-    # Block null bytes
-    if '\x00' in filename:
+    # Block null bytes and control / directional-override characters
+    if re.search(r'[\x00-\x1f\x7f\x85\u2028\u2029\u202a-\u202e]', filename):
         return False
     
-    # Check for valid characters (alphanumeric, spaces, dots, dashes, underscores, parentheses, brackets)
-    if not re.match(r'^[\w\s\-\.\(\)\[\]]+$', filename):
+    # Check for valid characters (alphanumeric, spaces, standard filename punctuation)
+    if not re.match(r"^[\w\s\-\.\(\)\[\]',+@#&=]+$", filename):
         return False
     
     return True
@@ -260,40 +266,43 @@ def sanitize_filename(filename: str) -> str:
     Returns:
         str: Sanitized, filesystem-safe filename string.
     """
-    # Remove path components
-    filename = os.path.basename(filename)
-    
+    # Strip both POSIX '/' and Windows '\\' directory components regardless of OS
+    filename = filename.replace('\\', '/').split('/')[-1]
+
     # Remove null bytes
     filename = filename.replace('\x00', '')
-    
+
     # Replace spaces with underscores
     filename = filename.replace(' ', '_')
-    
+
     # Keep only safe characters
     filename = re.sub(r'[^\w\-\.]', '', filename)
-    
+
+    # Collapse any remaining '..' traversal sequences and strip leading dots
+    while '..' in filename:
+        filename = filename.replace('..', '.')
+    filename = filename.lstrip('.')
+
+    if not filename or filename in ('.', '..'):
+        filename = 'unnamed_file'
+
     # Limit length
     if len(filename) > MAX_FILENAME_LENGTH:
         name, ext = os.path.splitext(filename)
         filename = name[:MAX_FILENAME_LENGTH - len(ext)] + ext
-    
+
     return filename
 
 
 def check_rate_limit(request: Request, limit: int = 60) -> None:
     """
-    Simple rate limiting based on IP address.
-    In production, use Redis or a proper rate limiting service.
+    Rate limiting based on client IP address (with a shared fallback bucket
+    when client IP cannot be determined so limiters never fail open).
     """
-    # Guard: request.client can be None when the connection comes through
-    # certain proxy configurations or test clients.
-    if request.client is None:
-        # Cannot rate-limit without an IP — allow the request but log it.
-        return
-
     from services import analytics
-    client_ip = analytics.get_client_ip(request)
-    if client_ip == "Unknown":
+    client_ip = analytics.get_client_ip(request) if request.client is not None else "unknown"
+    if not client_ip or client_ip.lower() == "unknown":
+        check_rate_limit_keyed("unknown", limit=limit * 2, window_seconds=60)
         return
     check_rate_limit_keyed(client_ip, limit=limit, window_seconds=60)
 
@@ -363,18 +372,18 @@ def check_ws_rate_limit(
     Uses the ``ws_connect:`` key prefix so WS counts are tracked
     independently from HTTP endpoint budgets in ``rate_limit_storage``.
 
-    Falls through (returns True) when *client_ip* is unknown or empty —
-    better to allow the connection than to block legitimate users behind
-    proxies that do not forward the real IP.
+    Applies a shared fallback bucket (``ws_connect:unknown`` with 2x headroom)
+    when *client_ip* is unknown or empty so WebSocket handshakes never fail open.
 
     Configure via environment variables:
         CHAT_WS_CONNECT_LIMIT        — max connections per window (default 10)
         CHAT_WS_CONNECT_WINDOW_SECS  — sliding window in seconds (default 60)
     """
-    if not client_ip or client_ip == "unknown":
-        return True
-
-    key = f"ws_connect:{client_ip}"
+    if not client_ip or client_ip.lower() == "unknown":
+        key = "ws_connect:unknown"
+        limit = limit * 2
+    else:
+        key = f"ws_connect:{client_ip}"
     client = get_redis_client()
     if client is not None:
         try:
@@ -560,6 +569,7 @@ def record_password_attempt(client_ip: str, success: bool, resource_id: str = No
                 pipe.zadd(redis_key, {member: now})
                 pipe.expire(redis_key, ttl)
                 pipe.execute()
+            return
         except Exception as e:
             _handle_redis_failure(e)
 
@@ -692,21 +702,23 @@ def add_security_headers(response: Response) -> Response:
     _backend_url = os.getenv("BACKEND_URL", "")
     _ws_backend  = _backend_url.replace("https://", "wss://").replace("http://", "ws://") if _backend_url else ""
     _extra_ws    = f" {_ws_backend}" if _ws_backend else ""
-    response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; "
-        "script-src 'self'; "
-        "style-src 'self' 'unsafe-inline'; "
-        "img-src 'self' data: blob: https:; "
-        "font-src 'self' data: https:; "
-        f"connect-src 'self' {frontend_url} {_ws_url}{_extra_ws}; "
-        "frame-ancestors 'none'; "
-        "base-uri 'self'; "
-        "form-action 'self'; "
-        "upgrade-insecure-requests;"
-    )
+    # Preserve stricter route-level CSP (e.g., "sandbox; default-src 'none';" on view_only /share)
+    if "Content-Security-Policy" not in response.headers:
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "script-src 'self'; "
+            "style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob: https:; "
+            "font-src 'self' data: https:; "
+            f"connect-src 'self' {frontend_url} {_ws_url}{_extra_ws}; "
+            "frame-ancestors 'none'; "
+            "base-uri 'self'; "
+            "form-action 'self'; "
+            "upgrade-insecure-requests;"
+        )
     
     # Strict Transport Security - force HTTPS for 1 year
-    if os.getenv("RENDER") or os.getenv("IS_PRODUCTION"):
+    if is_production_env():
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains; preload"
     
     # Permissions Policy - disable dangerous features
@@ -721,10 +733,10 @@ def add_security_headers(response: Response) -> Response:
         "accelerometer=()"
     )
     
-    # Cross-Origin policies for isolation
+    # Cross-Origin policies aligned with split frontend/backend origins
     response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
-    response.headers["Cross-Origin-Embedder-Policy"] = "require-corp"
-    response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+    response.headers["Cross-Origin-Embedder-Policy"] = "credentialless"
+    response.headers["Cross-Origin-Resource-Policy"] = "cross-origin"
     
     return response
 
@@ -921,7 +933,7 @@ def validate_webhook_url(url: str) -> bool:
     # Phase 1 — Syntactic checks                                          #
     # ------------------------------------------------------------------ #
 
-    is_production = bool(os.getenv("RENDER") or os.getenv("IS_PRODUCTION"))
+    is_production = is_production_env()
 
     parsed = urlparse(url)
     scheme = (parsed.scheme or "").lower()

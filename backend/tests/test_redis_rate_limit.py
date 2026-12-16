@@ -171,6 +171,7 @@ def test_redis_brute_force_lockout_and_success_reset():
 
     # 5th failed attempt locks out and raises 429
     security.record_password_attempt(ip, success=False, resource_id=token)
+    assert f"{ip}:{token}" not in security.password_attempts
     with pytest.raises(HTTPException) as exc_info:
         security.check_password_brute_force(ip, resource_id=token)
     assert exc_info.value.status_code == 429
@@ -239,4 +240,28 @@ def test_redis_connection_retry_interval():
             client3 = security.get_redis_client()
             assert client3 is None
             mock_from_url.assert_called_once()
+
+
+def test_unknown_ip_and_missing_request_client_do_not_bypass_rate_limit():
+    """SEC-005: HTTP and WS rate limiters must throttle unknown/None client IPs via shared fallback bucket."""
+    security.set_redis_client(None)
+    security.rate_limit_storage.clear()
+
+    class DummyRequest:
+        client = None
+        headers = {}
+
+    req = DummyRequest()
+    # With limit=2, fallback ceiling is 2*2=4 requests; 5th must raise 429
+    for _ in range(4):
+        security.check_rate_limit(req, limit=2)
+    with pytest.raises(HTTPException) as exc_info:
+        security.check_rate_limit(req, limit=2)
+    assert exc_info.value.status_code == 429
+
+    # WebSocket rate limit must also enforce fallback limit on "unknown"/"Unknown"/""
+    for _ in range(4):
+        assert security.check_ws_rate_limit("Unknown", limit=2) is True
+    assert security.check_ws_rate_limit("unknown", limit=2) is False
+    assert security.check_ws_rate_limit("", limit=2) is False
 

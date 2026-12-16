@@ -38,6 +38,7 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 import crypto_utils
+from core import security
 from storage import client_storage
 from storage import server_storage
 
@@ -123,18 +124,23 @@ def decrypt_bar_file(bar_file_path, password=None, output_dir=None):
         else:
             print("✅ File integrity verified!")
         
-        # Determine output path
+        # Determine output path safely (SEC-007: sanitize embedded metadata
+        # filename and verify resolved path remains strictly inside target_dir).
+        raw_name = metadata.get('filename') or 'decrypted_file'
+        safe_name = security.sanitize_filename(raw_name)
+        target_dir = os.path.realpath(output_dir or os.getcwd())
         if output_dir:
-            os.makedirs(output_dir, exist_ok=True)
-            output_path = os.path.join(output_dir, metadata['filename'])
-        else:
-            output_path = metadata['filename']
+            os.makedirs(target_dir, exist_ok=True)
+        output_path = os.path.realpath(os.path.join(target_dir, safe_name))
+        if os.path.commonpath([target_dir, output_path]) != target_dir:
+            print("❌ Error: Refusing to write outside target directory.")
+            return False
         
         # Save decrypted file
         with open(output_path, 'wb') as f:
             f.write(decrypted_data)
         
-        print(f"✅ File decrypted successfully!")
+        print("✅ File decrypted successfully!")
         print(f"💾 Saved to: {output_path}")
         print(f"📊 Size: {len(decrypted_data)} bytes")
         
