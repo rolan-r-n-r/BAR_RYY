@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Loader, CheckCircle, XCircle, Power, Clock } from 'lucide-react';
+import { getApiBaseUrl } from '../config/axios';
 
 /* ─────────────────────────────────────────────────────────────
    DESIGN TOKENS — consistent with index.css :root
@@ -81,16 +82,8 @@ export const MAX_WAKE_TIME_MS = 75_000; // Render cold-starts take ~35-55s
 export const POLL_INTERVAL_MS = 3_000;
 
 export function getBackendHealthUrl() {
-  const envUrl = import.meta.env.VITE_BACKEND_URL;
-  if (envUrl && typeof envUrl === 'string' && envUrl.trim()) {
-    return `${envUrl.trim().replace(/\/+$/, '')}/health`;
-  }
-  // In production on HTTPS (e.g. Vercel), fall back to the live Render deployment
-  if (typeof window !== 'undefined' && window.location.protocol === 'https:') {
-    return 'https://bar-web-backend-139d.onrender.com/health';
-  }
-  // In local dev, use relative /health (which is proxied by Vite) or fallback
-  return '/health';
+  const base = getApiBaseUrl();
+  return base ? `${base}/health` : '/health';
 }
 
 export function isOnCooldown(memoryTimestamp = null) {

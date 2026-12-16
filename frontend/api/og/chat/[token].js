@@ -43,10 +43,8 @@ const OG_CHAT_IMAGE  = `${OG_SITE}/og-chat.png`;
 const OG_IMAGE_ALT   = 'Burn Chat — End-to-End Encrypted Ephemeral Chat | BAR Web';
 const OG_SITE_NAME   = 'BAR by Rolan';
 
-// Backend base URL — reads from the Vercel environment variable set in the
-// project dashboard.  Falls back to the known Render service URL.
-// Update VITE_BACKEND_URL in Vercel → Project Settings → Environment Variables.
-const BACKEND_BASE   = process.env.VITE_BACKEND_URL || 'https://bar-web-backend-139d.onrender.com';
+// Backend base URL — must be configured via VITE_BACKEND_URL (or BACKEND_URL) in Vercel.
+const BACKEND_BASE   = (process.env.VITE_BACKEND_URL || process.env.BACKEND_URL || '').trim().replace(/\/+$/, '');
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -75,6 +73,7 @@ function isUUIDv4(token) {
  * for the full Render cold-start (~50 s) and degrading user experience.
  */
 async function fetchSessionInfo(token) {
+  if (!BACKEND_BASE) return null;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 2500);
   try {

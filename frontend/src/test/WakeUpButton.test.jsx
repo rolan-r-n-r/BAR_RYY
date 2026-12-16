@@ -26,10 +26,10 @@ describe('WakeUpButton Component', () => {
     expect(button).toHaveTextContent('Wake Server');
   });
 
-  it('resolves correct health check URL', () => {
+  it('resolves correct health check URL aligned with axios baseURL (FE-007)', () => {
     const url = getBackendHealthUrl();
     expect(typeof url).toBe('string');
-    expect(url.endsWith('/health')).toBe(true);
+    expect(url).toBe('/health');
   });
 
   it('transitions to loading upon click and polls until success', async () => {

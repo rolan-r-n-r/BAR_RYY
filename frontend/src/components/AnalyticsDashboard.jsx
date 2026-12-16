@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import axios from '../config/axios';
 import { BarChart3, Globe, Smartphone, Clock, Eye, MapPin, RefreshCw, X } from 'lucide-react';
 
@@ -7,15 +7,10 @@ const AnalyticsDashboard = ({ token, analyticsKey, onClose }) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  useEffect(() => {
-    fetchAnalytics();
-  }, [token]);
-
-  const fetchAnalytics = async () => {
+  const fetchAnalytics = useCallback(async () => {
     try {
       setLoading(true);
-      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8000';
-      const response = await axios.get(`${backendUrl}/analytics/${token}`, {
+      const response = await axios.get(`/analytics/${token}`, {
         // Transmit the analytics key as a custom header rather than a query
         // parameter.  Query parameters are logged verbatim in server access
         // logs, stored in browser history, and forwarded in the Referer header
@@ -30,7 +25,11 @@ const AnalyticsDashboard = ({ token, analyticsKey, onClose }) => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [token, analyticsKey]);
+
+  useEffect(() => {
+    fetchAnalytics();
+  }, [fetchAnalytics]);
 
   if (loading) {
     return (
@@ -125,7 +124,7 @@ const AnalyticsDashboard = ({ token, analyticsKey, onClose }) => {
             <div className="bg-[#F1E8D3] rounded-xl p-5 border border-[#3c2d14]/12">
               <div className="flex items-center space-x-2 mb-2 text-[#55483A]">
                 <MapPin size={16} />
-                <span className="text-xs font-medium uppercase tracking-wider">Counties</span>
+                <span className="text-xs font-medium uppercase tracking-wider">Countries</span>
               </div>
               <p className="text-3xl font-bold text-[#2A2018] tracking-tight">{countries.length}</p>
               <p className="text-xs text-[#857358] mt-1">Global reach</p>

@@ -1,9 +1,13 @@
 import axios from 'axios';
 
+export function getApiBaseUrl() {
+  return (import.meta.env.VITE_BACKEND_URL || '').trim().replace(/\/+$/, '');
+}
+
 // Configure axios base URL
 // In development: use proxy (empty string = relative URLs)
 // In production: use VITE_BACKEND_URL from env
-const API_BASE_URL = import.meta.env.VITE_BACKEND_URL || '';
+const API_BASE_URL = getApiBaseUrl();
 
 if (API_BASE_URL) {
   axios.defaults.baseURL = API_BASE_URL;
