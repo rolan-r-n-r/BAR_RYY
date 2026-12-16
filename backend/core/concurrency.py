@@ -5,6 +5,7 @@ operations, preventing OOM kills under modest concurrency.
 """
 import asyncio
 import os
+import weakref
 from typing import Iterator
 
 # ---------------------------------------------------------------------------
@@ -30,7 +31,38 @@ def parse_max_concurrent_decrypts(raw: str | None = None, default: int = 10) -> 
 
 MAX_CONCURRENT_DECRYPTS: int = parse_max_concurrent_decrypts()
 
-decrypt_semaphore: asyncio.Semaphore = asyncio.Semaphore(MAX_CONCURRENT_DECRYPTS)
+class _LoopScopedSemaphore:
+    """Loop-safe asyncio.Semaphore proxy so each event loop gets an isolated semaphore."""
+
+    def __init__(self, value: int) -> None:
+        self._value = value
+        self._by_loop: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = (
+            weakref.WeakKeyDictionary()
+        )
+
+    def _current(self) -> asyncio.Semaphore:
+        loop = asyncio.get_running_loop()
+        sem = self._by_loop.get(loop)
+        if sem is None:
+            sem = asyncio.Semaphore(self._value)
+            self._by_loop[loop] = sem
+        return sem
+
+    async def acquire(self) -> bool:
+        return await self._current().acquire()
+
+    def release(self) -> None:
+        self._current().release()
+
+    async def __aenter__(self) -> "_LoopScopedSemaphore":
+        await self.acquire()
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.release()
+
+
+decrypt_semaphore: _LoopScopedSemaphore = _LoopScopedSemaphore(MAX_CONCURRENT_DECRYPTS)
 
 
 def iter_bytes(data: bytes, chunk_size: int = 256 * 1024) -> Iterator[bytes]:

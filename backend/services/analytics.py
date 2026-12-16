@@ -9,6 +9,7 @@ import ipaddress
 import logging
 import os
 import time as _time
+import weakref as _weakref
 from collections import OrderedDict as _OrderedDict
 from typing import Optional, Dict, List
 
@@ -212,7 +213,17 @@ _GEO_CACHE_MAX: int = 2048         # max entries (LRU eviction)
 _GEO_CACHE_TTL: int = 86_400       # 24 hours in seconds (success)
 _GEO_NEG_CACHE_TTL: int = 300      # 5 minutes (failed lookups)
 _geo_cache: _OrderedDict[str, Dict] = _OrderedDict()
-_geo_lock: _asyncio.Lock = _asyncio.Lock()
+_geo_locks: "_weakref.WeakKeyDictionary[_asyncio.AbstractEventLoop, _asyncio.Lock]" = _weakref.WeakKeyDictionary()
+
+
+def _get_geo_lock() -> _asyncio.Lock:
+    """Return an asyncio.Lock bound to the currently running event loop."""
+    loop = _asyncio.get_running_loop()
+    lock = _geo_locks.get(loop)
+    if lock is None:
+        lock = _asyncio.Lock()
+        _geo_locks[loop] = lock
+    return lock
 
 # Managed httpx client — created at startup, closed at shutdown.
 _httpx_client: Optional[httpx.AsyncClient] = None
@@ -306,7 +317,7 @@ async def _cache_get(ip: str) -> Optional[Dict[str, str]]:
     negative-cache hit, or ``None`` on a miss (including TTL-expired
     entries which are evicted inline).
     """
-    async with _geo_lock:
+    async with _get_geo_lock():
         entry = _geo_cache.get(ip)
         if entry is None:
             return None  # true miss
@@ -333,7 +344,7 @@ async def _cache_get(ip: str) -> Optional[Dict[str, str]]:
 
 async def _cache_put(ip: str, geo: Dict[str, str], *, negative: bool = False) -> None:
     """Insert or update an entry in the geo cache with LRU eviction."""
-    async with _geo_lock:
+    async with _get_geo_lock():
         if negative:
             _geo_cache[ip] = {"_neg": True, "_ts": _time.monotonic()}
         else:
