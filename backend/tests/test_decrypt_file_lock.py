@@ -191,10 +191,11 @@ def test_decrypt_multiprocess_kernel_lock(tmp_path, monkeypatch):
     file_path = create_test_bar_file(gen_dir, bar_id, max_views=1)
     assert os.path.exists(file_path)
 
-    queue = multiprocessing.Queue()
+    ctx = multiprocessing.get_context("spawn")
+    queue = ctx.Queue()
     num_procs = 4
     procs = [
-        multiprocessing.Process(
+        ctx.Process(
             target=_mp_worker,
             args=(gen_dir, bar_id, f"192.168.3.{i + 10}", queue)
         )

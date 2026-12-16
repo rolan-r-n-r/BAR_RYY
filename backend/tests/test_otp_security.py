@@ -8,12 +8,16 @@ Tests for 2FA OTP security:
 """
 
 import io
+import os
 from datetime import timedelta
 import pytest
 from fastapi.testclient import TestClient
 
 from app import app
-from core import security
+from core import database, security
+from core.config import settings
+from services.encryption_service import get_encryption_service
+from services.file_service import get_file_service
 from services.otp_service import OTPService
 
 
@@ -24,8 +28,28 @@ def reset_rate_limits():
 
 
 @pytest.fixture
-def client():
-    """FastAPI TestClient instance configured with CSRF headers."""
+def client(tmp_path, monkeypatch):
+    """FastAPI TestClient instance configured with isolated storage/DB and CSRF headers."""
+    up_dir = str(tmp_path / "uploads")
+    gen_dir = str(tmp_path / "generated")
+    db_path = str(tmp_path / "test_otp.db")
+    os.makedirs(up_dir, exist_ok=True)
+    os.makedirs(gen_dir, exist_ok=True)
+
+    fs = get_file_service()
+    es = get_encryption_service()
+
+    monkeypatch.setenv("SQLITE_POOL_SIZE", "2")
+    monkeypatch.setattr(settings, "upload_dir", up_dir)
+    monkeypatch.setattr(settings, "generated_dir", gen_dir)
+    monkeypatch.setattr(fs, "upload_dir", up_dir)
+    monkeypatch.setattr(fs, "generated_dir", gen_dir)
+    monkeypatch.setattr(fs, "_real_upload_dir", os.path.realpath(up_dir))
+    monkeypatch.setattr(fs, "_real_generated_dir", os.path.realpath(gen_dir))
+    monkeypatch.setattr(es, "generated_dir", gen_dir)
+    monkeypatch.setattr(database.db, "db_path", db_path)
+    monkeypatch.setattr(database.db, "_sqlite_pool", None)
+
     with TestClient(app, headers={"X-Requested-With": "XMLHttpRequest"}) as test_client:
         yield test_client
 

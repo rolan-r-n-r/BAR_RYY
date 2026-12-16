@@ -23,6 +23,7 @@ def test_seal_server_mode_rolls_back_bar_file_on_db_failure(tmp_path, monkeypatc
     """DB-001: If create_file_record returns False, /seal must fail with 500 and leave no orphan .bar file."""
     gen_dir = str(tmp_path / "generated")
     up_dir = str(tmp_path / "uploads")
+    db_path = str(tmp_path / "test_db_failures.db")
     os.makedirs(gen_dir, exist_ok=True)
     os.makedirs(up_dir, exist_ok=True)
 
@@ -30,6 +31,7 @@ def test_seal_server_mode_rolls_back_bar_file_on_db_failure(tmp_path, monkeypatc
     fs = get_file_service()
     es = get_encryption_service()
 
+    monkeypatch.setenv("SQLITE_POOL_SIZE", "2")
     monkeypatch.setattr(settings, "generated_dir", gen_dir)
     monkeypatch.setattr(settings, "upload_dir", up_dir)
     monkeypatch.setattr(fs, "upload_dir", up_dir)
@@ -37,6 +39,8 @@ def test_seal_server_mode_rolls_back_bar_file_on_db_failure(tmp_path, monkeypatc
     monkeypatch.setattr(fs, "_real_upload_dir", os.path.realpath(up_dir))
     monkeypatch.setattr(fs, "_real_generated_dir", os.path.realpath(gen_dir))
     monkeypatch.setattr(es, "generated_dir", gen_dir)
+    monkeypatch.setattr(database.db, "db_path", db_path)
+    monkeypatch.setattr(database.db, "_sqlite_pool", None)
 
     async def fake_create_file_record(**kwargs):
         return False
@@ -162,3 +166,40 @@ async def test_sqlite_dedup_returns_limit_hit_when_destroyed_and_handles_iso_suf
         assert tok_exhausted not in expired
     finally:
         await db_inst.close()
+
+
+@pytest.mark.asyncio
+async def test_app_lifespan_shutdown_bounds_stalled_cleanup_task():
+    """Verify lifespan shutdown bounds stalled cleanup_task cancellation rather than hanging."""
+    import asyncio
+    import time
+    from unittest.mock import AsyncMock, patch
+    from app import lifespan, app as fastapi_app
+
+    async def _stalled_cleanup():
+        while True:
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                # Simulate cleanup step lingering past cancel before exiting
+                await asyncio.sleep(10)
+                return
+
+    mock_webhook_svc = MagicMock()
+    mock_webhook_svc.close = AsyncMock()
+
+    start = time.monotonic()
+    with patch("services.cleanup.run_cleanup_loop", side_effect=_stalled_cleanup):
+        with patch("services.analytics.init_httpx_client", new_callable=AsyncMock):
+            with patch("core.database.init_database", new_callable=AsyncMock):
+                with patch("core.database.close_database", new_callable=AsyncMock):
+                    with patch("services.chat_service.close_chat_service", new_callable=AsyncMock):
+                        with patch("services.analytics.close_httpx_client", new_callable=AsyncMock):
+                            with patch("services.webhook_service.get_webhook_service", return_value=mock_webhook_svc):
+                                with patch("core.security.close_redis_client"):
+                                    with patch("services.chat_service.close_async_redis_client", new_callable=AsyncMock):
+                                        async with lifespan(fastapi_app):
+                                            pass
+    elapsed = time.monotonic() - start
+    assert elapsed < 4.0
+

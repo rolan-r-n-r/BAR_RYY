@@ -719,5 +719,9 @@ async def test_extend_ttl_across_workers_prevents_premature_countdown_burn():
         for s in list(svc._SESSIONS.values()):
             if s._destroy_task and not s._destroy_task.done():
                 s._destroy_task.cancel()
+        svc._SESSIONS.clear()
+        svc._PUBSUB_TASKS.clear()
+        svc.set_async_redis_client(None)
+        security.set_redis_client(None)
 
 

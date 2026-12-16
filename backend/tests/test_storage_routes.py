@@ -3,12 +3,15 @@ End-to-end integration and failure path test suite for storage API routes.
 """
 
 import io
+import os
 import uuid
 import pytest
 from fastapi.testclient import TestClient
 from app import app
 from core.config import settings
-from core import security
+from core import database, security
+from services.encryption_service import get_encryption_service
+from services.file_service import get_file_service
 
 
 @pytest.fixture(autouse=True)
@@ -18,8 +21,28 @@ def reset_rate_limits():
 
 
 @pytest.fixture
-def client():
-    """FastAPI TestClient instance configured with CSRF headers."""
+def client(tmp_path, monkeypatch):
+    """FastAPI TestClient instance configured with isolated storage/DB and CSRF headers."""
+    up_dir = str(tmp_path / "uploads")
+    gen_dir = str(tmp_path / "generated")
+    db_path = str(tmp_path / "test_storage.db")
+    os.makedirs(up_dir, exist_ok=True)
+    os.makedirs(gen_dir, exist_ok=True)
+
+    fs = get_file_service()
+    es = get_encryption_service()
+
+    monkeypatch.setenv("SQLITE_POOL_SIZE", "2")
+    monkeypatch.setattr(settings, "upload_dir", up_dir)
+    monkeypatch.setattr(settings, "generated_dir", gen_dir)
+    monkeypatch.setattr(fs, "upload_dir", up_dir)
+    monkeypatch.setattr(fs, "generated_dir", gen_dir)
+    monkeypatch.setattr(fs, "_real_upload_dir", os.path.realpath(up_dir))
+    monkeypatch.setattr(fs, "_real_generated_dir", os.path.realpath(gen_dir))
+    monkeypatch.setattr(es, "generated_dir", gen_dir)
+    monkeypatch.setattr(database.db, "db_path", db_path)
+    monkeypatch.setattr(database.db, "_sqlite_pool", None)
+
     with TestClient(app, headers={"X-Requested-With": "XMLHttpRequest"}) as test_client:
         yield test_client
 
@@ -254,7 +277,6 @@ def test_password_whitespace_preserved_between_seal_and_decrypt(client):
 def test_share_expired_file_rejected_and_immediately_destroyed(client, monkeypatch):
     """TEST-001 & BE-006: Expired server-side files return 403 and are immediately deleted from DB and disk."""
     import os
-    import asyncio
     from datetime import datetime, timezone
     from core import database
 
@@ -295,5 +317,5 @@ def test_share_expired_file_rejected_and_immediately_destroyed(client, monkeypat
 
     # BE-006: File removed from disk and marked destroyed in DB immediately
     assert not os.path.exists(bar_path)
-    rec = asyncio.run(database.db.get_file_record(token))
+    rec = client.portal.call(database.db.get_file_record, token)
     assert rec is None
