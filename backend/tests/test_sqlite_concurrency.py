@@ -250,3 +250,35 @@ async def test_sqlite_pool_begin_immediate_non_lock_error_raises_immediately():
     assert mock_conn.execute.call_count == 1
     assert mock_sleep.call_count == 0
 
+
+@pytest.mark.asyncio
+async def test_sqlite_pool_close_handles_stalled_connection_timeout():
+    """Verify SQLitePool.close() bounds stalled conn.close() waits and stops the worker thread."""
+    import time
+    from unittest.mock import MagicMock
+    from core.database import SQLitePool
+
+    pool = SQLitePool(":memory:", max_size=2)
+    pool._pool = asyncio.Queue(maxsize=2)
+
+    stalled_conn = MagicMock()
+
+    async def hanging_close():
+        await asyncio.sleep(10)
+
+    stalled_conn.close = hanging_close
+    stalled_conn._stop_running = MagicMock()
+    pool._all_conns = [stalled_conn]
+    await pool._pool.put(stalled_conn)
+
+    start = time.monotonic()
+    await pool.close()
+    elapsed = time.monotonic() - start
+
+    assert elapsed < 4.0
+    assert pool._closed is True
+    assert pool._pool is None
+    assert pool._all_conns == []
+    stalled_conn._stop_running.assert_called_once()
+
+

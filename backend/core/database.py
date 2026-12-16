@@ -272,11 +272,18 @@ class SQLitePool:
             yield conn
         finally:
             if not self._closed and self._pool is not None:
+                returned_cleanly = False
                 try:
-                    await conn.rollback()
-                except Exception as _exc:
+                    await asyncio.wait_for(conn.rollback(), timeout=2.0)
+                    returned_cleanly = True
+                except (Exception, asyncio.TimeoutError) as _exc:
                     _logger.debug("SQLite rollback on return to pool ignored: %s", _exc)
-                await self._pool.put(conn)
+                if returned_cleanly and not self._closed and self._pool is not None:
+                    await self._pool.put(conn)
+                elif not returned_cleanly:
+                    stop_running = getattr(conn, "_stop_running", None)
+                    if callable(stop_running):
+                        stop_running()
 
     @staticmethod
     async def begin_immediate(conn: aiosqlite.Connection, max_attempts: int = 5) -> None:
@@ -322,9 +329,12 @@ class SQLitePool:
                     break
         for conn in self._all_conns:
             try:
-                await conn.close()
-            except Exception as _exc:
+                await asyncio.wait_for(conn.close(), timeout=2.0)
+            except (Exception, asyncio.TimeoutError) as _exc:
                 _logger.debug("Error closing pooled SQLite connection: %s", _exc)
+                stop_running = getattr(conn, "_stop_running", None)
+                if callable(stop_running):
+                    stop_running()
         self._all_conns.clear()
         self._pool = None
 
