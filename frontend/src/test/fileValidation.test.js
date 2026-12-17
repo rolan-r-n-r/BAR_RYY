@@ -395,5 +395,53 @@ describe('fileValidation utility', () => {
       const oleBytes = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
       expect(verifyExtensionMagicBytes('.docx', oleBytes)).toEqual({ matches: true });
     });
+
+    it('rejects filenames with unsupported special characters matching backend allowlist (AUD-026)', async () => {
+      const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46]);
+      const badFile = new File([pdfBytes], 'invoice!final$.pdf', { type: 'application/pdf' });
+      const res = await validateFile(badFile);
+      expect(res.isValid).toBe(false);
+      expect(res.error).toContain('unsupported special characters');
+
+      const okFile = new File([pdfBytes], 'my-report_v1 (copy) [2026].pdf', { type: 'application/pdf' });
+      const resOk = await validateFile(okFile);
+      expect(resOk.isValid).toBe(true);
+    });
+
+    it('rejects SVG files containing embedded scripts or event handlers (SEC-HARDEN)', async () => {
+      const evilSvg = new File(
+        ['<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'],
+        'xss.svg',
+        { type: 'image/svg+xml' }
+      );
+      const resBad = await validateFile(evilSvg);
+      expect(resBad.isValid).toBe(false);
+      expect(resBad.error).toContain('Unsafe active content');
+
+      const safeSvg = new File(
+        ['<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>'],
+        'clean.svg',
+        { type: 'image/svg+xml' }
+      );
+      const resOk = await validateFile(safeSvg);
+      expect(resOk.isValid).toBe(true);
+
+      const entitySvg = new File(
+        ['<svg xmlns="http://www.w3.org/2000/svg"><a href="&#x6a;avascript:alert(1)"><rect width="10" height="10"/></a></svg>'],
+        'obfuscated.svg',
+        { type: 'image/svg+xml' }
+      );
+      expect((await validateFile(entitySvg)).isValid).toBe(false);
+
+      const remoteSvg = new File(
+        ['<svg xmlns="http://www.w3.org/2000/svg"><use href="https://evil.example/x.svg#a"/></svg>'],
+        'remote.svg',
+        { type: 'image/svg+xml' }
+      );
+      expect((await validateFile(remoteSvg)).isValid).toBe(false);
+
+      const bomExe = new File([new Uint8Array([0xef, 0xbb, 0xbf, 0x4d, 0x5a, 0x90, 0x00])], 'notes.txt', { type: 'text/plain' });
+      expect((await validateFile(bomExe)).isValid).toBe(false);
+    });
   });
 });

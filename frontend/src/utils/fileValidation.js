@@ -92,8 +92,12 @@ export function readMagicBytes(file, numBytes = 16) {
  * @returns {string|null} Dangerous signature name or null if safe
  */
 export function detectDangerousSignature(bytes) {
+  const effective =
+    bytes && bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
+      ? bytes.subarray(3)
+      : bytes;
   for (const sig of DANGEROUS_SIGNATURES) {
-    if (matchesPattern(bytes, sig.pattern)) {
+    if (matchesPattern(effective, sig.pattern)) {
       return sig.name;
     }
   }
@@ -299,6 +303,112 @@ export function verifyExtensionMagicBytes(ext, bytes) {
   }
 }
 
+const MAX_SVG_FILE_SIZE = 5 * 1024 * 1024; // 5MB
+const SVG_DISALLOWED_TAGS = new Set([
+  'script', 'foreignobject', 'iframe', 'frame', 'frameset',
+  'object', 'embed', 'applet', 'audio', 'video', 'link', 'meta', 'base', 'form', 'input',
+]);
+const SVG_URI_ATTRS = new Set(['href', 'xlink:href', 'src', 'action', 'formaction', 'data']);
+const SVG_ANIM_TAGS = new Set(['animate', 'set', 'animatetransform', 'animatemotion']);
+
+const SVG_DANGEROUS_PATTERN =
+  /(<\s*script\b|<!\s*(?:doctype|entity)\b|on[a-z]+\s*=|javascript\s*:|vbscript\s*:|data\s*:\s*(?:text\/html|image\/svg\+xml)|<\s*foreignObject\b|<\s*iframe\b|<\s*object\b|<\s*embed\b)/i;
+
+function decodeNumericXmlEntities(str) {
+  return String(str || '')
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#(\d+);?/g, (_, dec) => {
+      const code = parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    });
+}
+
+function normalizeSvgAttrValue(val) {
+  return decodeNumericXmlEntities(val)
+    .replace(/[\x00-\x20]+/g, '')
+    .toLowerCase();
+}
+
+function readFileText(file) {
+  if (typeof file.text === 'function') {
+    return file.text();
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error(reader.error?.message || 'Failed to read SVG content'));
+    reader.readAsText(file);
+  });
+}
+
+export async function validateSvgSafety(file) {
+  if (typeof file.size === 'number' && file.size > MAX_SVG_FILE_SIZE) {
+    return { isValid: false, error: 'SVG file too large. Maximum SVG size is 5MB' };
+  }
+  const text = await readFileText(file);
+  if (text.includes('\x00')) {
+    return { isValid: false, error: 'Null byte detected in SVG file' };
+  }
+  if (SVG_DANGEROUS_PATTERN.test(text) || SVG_DANGEROUS_PATTERN.test(decodeNumericXmlEntities(text))) {
+    return { isValid: false, error: 'Security violation: Unsafe active content detected in SVG file' };
+  }
+
+  if (typeof DOMParser === 'function') {
+    const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
+    if (doc.querySelector('parsererror')) {
+      return { isValid: false, error: 'Invalid or malformed SVG XML content' };
+    }
+    const root = doc.documentElement;
+    if (!root || (root.localName || root.nodeName || '').toLowerCase() !== 'svg') {
+      return { isValid: false, error: 'Root element of .svg file must be <svg>' };
+    }
+
+    const elements = [root, ...Array.from(root.querySelectorAll('*'))];
+    for (const el of elements) {
+      const tag = (el.localName || el.nodeName || '').toLowerCase();
+      if (SVG_DISALLOWED_TAGS.has(tag)) {
+        return { isValid: false, error: 'Security violation: Unsafe active content detected in SVG file' };
+      }
+      if (tag === 'style') {
+        const cssNorm = normalizeSvgAttrValue(el.textContent || '');
+        if (cssNorm.includes('@import') || cssNorm.includes('url(') || cssNorm.includes('expression(')) {
+          return { isValid: false, error: 'Security violation: Unsafe CSS construct detected in SVG file' };
+        }
+      }
+      if (SVG_ANIM_TAGS.has(tag)) {
+        const targetAttr = normalizeSvgAttrValue(el.getAttribute('attributeName') || '');
+        if (targetAttr === 'href' || targetAttr === 'xlink:href' || targetAttr === 'src' || targetAttr.startsWith('on')) {
+          return { isValid: false, error: 'Security violation: Unsafe SVG animation targeting active attribute' };
+        }
+      }
+      for (const attr of Array.from(el.attributes || [])) {
+        const attrName = (attr.name || '').toLowerCase();
+        const localAttr = (attr.localName || attrName.split(':').pop() || '').toLowerCase();
+        if (localAttr.startsWith('on')) {
+          return { isValid: false, error: 'Security violation: Unsafe active content detected in SVG file' };
+        }
+        const normVal = normalizeSvgAttrValue(attr.value || '');
+        if (
+          normVal.includes('javascript:') ||
+          normVal.includes('vbscript:') ||
+          normVal.includes('data:text/html') ||
+          normVal.includes('data:image/svg+xml')
+        ) {
+          return { isValid: false, error: 'Security violation: Unsafe active content detected in SVG file' };
+        }
+        if ((SVG_URI_ATTRS.has(attrName) || SVG_URI_ATTRS.has(localAttr)) && /^(https?:)?\/\//.test(normVal)) {
+          return { isValid: false, error: 'Security violation: External URL references are disallowed in SVG files' };
+        }
+      }
+    }
+  }
+
+  return { isValid: true, error: null };
+}
+
 /**
  * Validate a file client-side before calling Web Crypto and initiating upload/encryption.
  *
@@ -336,8 +446,16 @@ export async function validateFile(file) {
     return { isValid: false, error: 'Filename contains illegal characters or path traversal sequences' };
   }
 
-  if (/[\r\n\x85\u2028\u2029\u202A-\u202E]/.test(filename)) {
+  if (/[\x00-\x1f\x7f\x85\u2028\u2029\u202A-\u202E]/.test(filename)) {
     return { isValid: false, error: 'Filename contains illegal control characters or line terminators' };
+  }
+
+  // Mirror backend security.validate_filename() character allowlist
+  if (!/^[\p{L}\p{N}_\s\-.\(\)\[\]',+@#&=]+$/u.test(filename)) {
+    return {
+      isValid: false,
+      error: "Filename contains unsupported special characters. Allowed: letters, numbers, spaces, and - . _ ( ) [ ] ' , + @ # & =",
+    };
   }
 
   const lastDotIndex = filename.lastIndexOf('.');
@@ -392,6 +510,18 @@ export async function validateFile(file) {
       isValid: false,
       error: `File validation failed: ${matchResult.reason || 'Mislabeled or spoofed file type'}`,
     };
+  }
+
+  // 6. Inspect SVG files for embedded scripts, event handlers, or active markup
+  if (ext === '.svg') {
+    try {
+      const svgCheck = await validateSvgSafety(file);
+      if (!svgCheck.isValid) {
+        return svgCheck;
+      }
+    } catch (err) {
+      return { isValid: false, error: `Could not verify SVG content: ${err.message}` };
+    }
   }
 
   return { isValid: true, error: null };
