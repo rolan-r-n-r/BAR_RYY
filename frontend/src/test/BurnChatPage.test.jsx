@@ -868,6 +868,51 @@ describe('BurnChatPage Utilities & Security', () => {
       // Creator reused existing sessionKey — generateSessionKey was NOT called a second time
       expect(genSkSpy).toHaveBeenCalledTimes(1);
     });
+
+    it('provides Join Back link, Leave button, and interactive E2E fingerprint verification card (AUD-020, AUD-025)', async () => {
+      const { act, render, screen, fireEvent, waitFor } = await import('@testing-library/react');
+      vi.spyOn(E2E, 'generateSessionKey').mockResolvedValue({ id: 'sk-aud-20' });
+      vi.spyOn(E2E, 'isAvailable').mockReturnValue(true);
+      vi.spyOn(E2E, 'generateKeyPair').mockResolvedValue({
+        publicKey: { extractable: true },
+        privateKey: { extractable: false },
+      });
+      vi.spyOn(E2E, 'exportPublicKey').mockResolvedValue('pub_aud_20');
+      vi.spyOn(E2E, 'sessionFingerprint').mockResolvedValue('ABCDEF0123456789');
+
+      const BurnChatPage = (await import('../components/BurnChatPage')).default;
+      render(<BurnChatPage token="tok-aud-20" />);
+
+      expect(screen.getByRole('link', { name: /Back to Burn Chat/i })).toHaveAttribute('href', '/burn-chat');
+
+      fireEvent.change(await screen.findByPlaceholderText(/Your name…/i), { target: { value: 'Creator' } });
+      fireEvent.click(screen.getByLabelText(/I'm the creator/i));
+      fireEvent.change(screen.getByPlaceholderText('XXXXXX'), { target: { value: 'XYZ123' } });
+      fireEvent.click(screen.getByRole('button', { name: /Join Session/i }));
+
+      await waitFor(() => expect(mockWsInstances.length).toBe(1));
+      const ws = mockWsInstances[0];
+      await act(async () => {
+        ws.onmessage({
+          data: JSON.stringify({
+            type: 'joined',
+            ws_id: 'ws_aud_20',
+            participant_id: 'ws_aud_20',
+            is_creator: true,
+            seconds_remaining: 300,
+            participant_count: 1,
+            participant_list: [],
+          }),
+        });
+      });
+
+      const fpBtn = await screen.findByRole('button', { name: /Session verification code ABCD-EF01-2345-6789/i });
+      fireEvent.click(fpBtn);
+      expect(screen.getByRole('region', { name: /Session verification details/i })).toHaveTextContent(
+        /All participants must see this exact same code/i
+      );
+      expect(screen.getByRole('link', { name: /Leave Burn Chat/i })).toHaveAttribute('href', '/burn-chat');
+    });
   });
 });
 

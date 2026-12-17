@@ -5,7 +5,7 @@ import { Flame, Clock, AlertCircle, Loader } from 'lucide-react';
 const T = {
   orange: '#C4461A', red: '#B33A2E', gold: '#B4791E',
   border: 'rgba(60,45,20,0.08)',
-  text: '#2A2018', textS: '#55483A', textT: '#857358',
+  text: '#2A2018', textS: '#55483A', textT: '#6D5C43',
   mono: "'JetBrains Mono', monospace",
 };
 
@@ -32,23 +32,23 @@ export function fmtSecs(s) {
  */
 export default function CreateSessionForm({ onCreated, compact = false }) {
   const [unit, setUnit]         = useState('minutes');
-  const [value, setValue]       = useState(15);
+  const [rawValue, setRawValue] = useState('15');
   const [creating, setCreating] = useState(false);
   const [error, setError]       = useState(null);
 
+  const numericValue = rawValue === '' ? 0 : Math.max(0, parseInt(rawValue, 10) || 0);
   const ttlSeconds =
-    unit === 'seconds' ? value
-    : unit === 'minutes' ? value * 60
-    : unit === 'hours'   ? value * 3600
-    : value * 86400;
+    unit === 'seconds' ? numericValue
+    : unit === 'minutes' ? numericValue * 60
+    : unit === 'hours'   ? numericValue * 3600
+    : numericValue * 86400;
 
   const validTtl = ttlSeconds >= 30 && ttlSeconds <= 259200;
 
   const applyPreset = (secs) => {
-    if (secs < 60)         { setUnit('seconds'); setValue(secs); }
-    else if (secs < 3600)  { setUnit('minutes'); setValue(secs / 60); }
-    else if (secs < 86400) { setUnit('hours');   setValue(secs / 3600); }
-    else                   { setUnit('hours');   setValue(secs / 3600); }
+    if (secs < 60)         { setUnit('seconds'); setRawValue(String(secs)); }
+    else if (secs < 3600)  { setUnit('minutes'); setRawValue(String(secs / 60)); }
+    else                   { setUnit('hours');   setRawValue(String(secs / 3600)); }
   };
 
   const handleCreate = async () => {
@@ -117,21 +117,33 @@ export default function CreateSessionForm({ onCreated, compact = false }) {
         }}>
           Custom timer
         </p>
-        <div style={{ display: 'flex', gap: compact ? '0.5rem' : '0.625rem' }}>
+        <div style={{ display: 'flex', gap: compact ? '0.5rem' : '0.625rem', minWidth: 0 }}>
           <input
             type="number"
             min={1}
             max={9999}
-            value={value}
-            onChange={e => setValue(Math.max(1, parseInt(e.target.value) || 1))}
+            value={rawValue}
+            onChange={e => {
+              const next = e.target.value;
+              if (next === '' || (/^\d+$/.test(next) && parseInt(next, 10) <= 9999)) {
+                setRawValue(next);
+              }
+            }}
+            onBlur={() => {
+              if (rawValue === '' || parseInt(rawValue, 10) < 1) {
+                setRawValue('1');
+              }
+            }}
+            aria-label="Timer duration value"
             className="input-field"
-            style={{ flex: 1, fontFamily: T.mono, fontSize: compact ? '0.9rem' : '1rem' }}
+            style={{ flex: 1, minWidth: 0, fontFamily: T.mono, fontSize: compact ? '0.9rem' : '1rem' }}
           />
           <select
             value={unit}
             onChange={e => setUnit(e.target.value)}
+            aria-label="Timer duration unit"
             className="input-field"
-            style={{ width: selectW }}
+            style={{ width: selectW, flexShrink: 0 }}
           >
             <option value="seconds">Seconds</option>
             <option value="minutes">Minutes</option>

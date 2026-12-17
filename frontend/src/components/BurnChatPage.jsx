@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Flame, Send, Users, Copy, CheckCircle2, Shield, AlertTriangle, ArrowLeft, Clock, X, Lock, Unlock, PlusCircle, RefreshCw } from 'lucide-react';
+import { Link, useInRouterContext } from 'react-router-dom';
+import { Flame, Send, Users, Copy, CheckCircle2, Shield, AlertTriangle, ArrowLeft, Clock, X, Lock, Unlock, PlusCircle, RefreshCw, LogOut } from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
 import axios from '../config/axios';
 import BurningAnimation from './BurningAnimation';
@@ -13,8 +14,8 @@ const T = {
   /* Text — ink on cream */
   text:  '#2A2018',
   textS: '#55483A',
-  textT: '#857358',
-  textD: '#A2916F',
+  textT: '#6D5C43',
+  textD: '#736249',
   mono: "'JetBrains Mono', monospace",
 };
 
@@ -29,6 +30,14 @@ const MAX_MESSAGES = 500;
  */
 const RECONNECT_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000];
 const RECONNECT_MAX_ATTEMPTS = RECONNECT_DELAYS_MS.length;
+
+function RouterSafeLink({ to, style, onClick, children, ...props }) {
+  const inRouter = useInRouterContext();
+  if (inRouter) {
+    return <Link to={to} style={style} onClick={onClick} {...props}>{children}</Link>;
+  }
+  return <a href={to} style={style} onClick={onClick} {...props}>{children}</a>;
+}
 
 function fmtTime(s) {
   const n = Number.isFinite(s) ? Math.max(0, Math.floor(s)) : 0;
@@ -108,6 +117,19 @@ function JoinScreen({ token, onJoin, error, infoState, joinSecsLeft, joinPartici
       />
       <div style={{ minHeight:'100vh', background:'#EDE3CE', display:'flex', alignItems:'center', justifyContent:'center', padding:'clamp(1rem, 4vw, 1.5rem)' }}>
         <div style={{ width:'100%', maxWidth:380 }}>
+        <div style={{ marginBottom:'1rem' }}>
+          <RouterSafeLink
+            to="/burn-chat"
+            style={{
+              display:'inline-flex', alignItems:'center', gap:'0.375rem',
+              padding:'0.375rem 0.75rem', borderRadius:'999px',
+              background:'rgba(250,244,230,0.75)', border:`1px solid ${T.border}`,
+              color:T.textS, textDecoration:'none', fontSize:'0.8125rem', fontWeight:500,
+            }}
+          >
+            <ArrowLeft size={13} /> Back to Burn Chat
+          </RouterSafeLink>
+        </div>
         <div style={{ textAlign:'center', marginBottom:'2rem' }}>
           <div style={{ width:56, height:56, borderRadius:'50%', background:'rgba(196,70,26,0.1)', border:'1px solid rgba(196,70,26,0.2)', display:'flex', alignItems:'center', justifyContent:'center', margin:'0 auto 1rem' }}>
             <Flame size={24} style={{ color:T.orange }} />
@@ -115,7 +137,7 @@ function JoinScreen({ token, onJoin, error, infoState, joinSecsLeft, joinPartici
           <h1 style={{ fontSize:'1.375rem', fontWeight:700, letterSpacing:'-0.03em', color:T.text, marginBottom:'0.375rem' }}>Join Burn Chat</h1>
           <p style={{ fontSize:'0.875rem', color:T.textS }}>End-to-end encrypted. Messages vanish when the timer expires.</p>
           {/* Token code — 11px acceptable for monospace identifier display */}
-          <code style={{ fontSize:'0.6875rem', color:T.textT, fontFamily:T.mono, display:'block', marginTop:'0.5rem', letterSpacing:'0.04em' }}>{token}</code>
+          <code style={{ fontSize:'0.6875rem', color:T.textT, fontFamily:T.mono, display:'block', marginTop:'0.5rem', letterSpacing:'0.04em', wordBreak:'break-all' }}>{token}</code>
         </div>
 
         {/* Session info strip */}
@@ -223,9 +245,9 @@ function DestroyedScreen() {
         </div>
         <h2 style={{ fontSize:'1.5rem', fontWeight:700, color:T.text, letterSpacing:'-0.03em', marginBottom:'0.5rem' }}>Session Burned</h2>
         <p style={{ color:T.textS, fontSize:'0.875rem', maxWidth:'28ch', margin:'0 auto 2rem' }}>All messages have been permanently erased. No trace remains.</p>
-        <a href="/" style={{ display:'inline-flex', alignItems:'center', gap:'0.5rem', padding:'0.75rem 1.25rem', borderRadius:'0.625rem', background:'rgba(60,45,20,0.06)', border:`1px solid ${T.border}`, color:T.textS, textDecoration:'none', fontSize:'0.875rem', fontWeight:500 }}>
+        <RouterSafeLink to="/" style={{ display:'inline-flex', alignItems:'center', gap:'0.5rem', padding:'0.75rem 1.25rem', borderRadius:'0.625rem', background:'rgba(60,45,20,0.06)', border:`1px solid ${T.border}`, color:T.textS, textDecoration:'none', fontSize:'0.875rem', fontWeight:500 }}>
           <ArrowLeft size={13} /> Back to BAR Web
-        </a>
+        </RouterSafeLink>
       </div>
     </div>
   );
@@ -339,13 +361,7 @@ function Bubble({ msg, myName, myWsId, myWsIds, sessionKey }) {
 /* ── Participant panel ───────────────────────────────────────── */
 function ParticipantPanel({ participantList, myWsId, isCreator, roomLocked, onKick, onToggleLock, onExtendTtl, onClose }) {
   return (
-    <div style={{
-      width: 240, flexShrink: 0,
-      borderLeft: `1px solid ${T.border}`,
-      background: T.s0,
-      display: 'flex', flexDirection: 'column',
-      overflow: 'hidden',
-    }}>
+    <div className="bc-panel">
       {/* Panel header */}
       <div style={{
         flexShrink: 0, padding: '0 0.875rem', height: 44,
@@ -356,10 +372,12 @@ function ParticipantPanel({ participantList, myWsId, isCreator, roomLocked, onKi
           Participants
         </span>
         <button
+          type="button"
           onClick={onClose}
-          style={{ width: 22, height: 22, borderRadius: 4, border: 'none', background: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: T.textT }}
+          aria-label="Close participants panel"
+          style={{ width: 36, height: 36, borderRadius: 6, border: 'none', background: 'transparent', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: T.textT }}
         >
-          <X size={14} />
+          <X size={15} />
         </button>
       </div>
 
@@ -444,20 +462,22 @@ function ParticipantPanel({ participantList, myWsId, isCreator, roomLocked, onKi
             {/* Kick button — creator sees it on everyone except themselves */}
             {isCreator && !isCurrent && (
               <button
+                type="button"
                 onClick={() => onKick(pid)}
                 title={`Remove ${p.name}`}
+                aria-label={`Remove ${p.name}`}
                 style={{
-                  width: 20, height: 20, borderRadius: 4,
-                  border: '1px solid rgba(179,58,46,0.2)',
+                  width: 30, height: 30, borderRadius: 6,
+                  border: '1px solid rgba(179,58,46,0.28)',
                   background: 'transparent', cursor: 'pointer',
                   display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  color: 'rgba(179,58,46,0.5)', flexShrink: 0,
+                  color: T.red, flexShrink: 0,
                   transition: 'all 0.15s',
                 }}
-                onMouseEnter={e => { e.currentTarget.style.background = 'rgba(179,58,46,0.1)'; e.currentTarget.style.color = T.red; }}
-                onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; e.currentTarget.style.color = 'rgba(179,58,46,0.5)'; }}
+                onMouseEnter={e => { e.currentTarget.style.background = 'rgba(179,58,46,0.12)'; }}
+                onMouseLeave={e => { e.currentTarget.style.background = 'transparent'; }}
               >
-                <X size={10} />
+                <X size={12} />
               </button>
             )}
           </div>
@@ -515,6 +535,7 @@ export default function BurnChatPage({ token }) {
   const [participantList, setParticipantList]   = useState([]);  // [{ws_id, name, is_creator}]
   const [roomLocked, setRoomLocked]             = useState(false);
   const [panelOpen, setPanelOpen]               = useState(false);
+  const [fingerprintOpen, setFingerprintOpen]   = useState(false);
 
   // ── E2E encryption state ─────────────────────────────────────────────────
   const [e2eReady, setE2eReady]               = useState(false);   // session key held + fingerprint set
@@ -1168,11 +1189,79 @@ export default function BurnChatPage({ token }) {
         ogImageAlt="Burn Chat — End-to-End Encrypted Ephemeral Chat | BAR Web"
         noIndex={true}
       />
+      <style>{`
+        .bc-topbar {
+          flex-shrink: 0;
+          padding: 0.45rem clamp(0.625rem, 3vw, 1rem);
+          min-height: 56px;
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: 0.375rem 0.625rem;
+          background: rgba(250,244,230,0.92);
+          backdrop-filter: blur(22px) saturate(160%);
+          -webkit-backdrop-filter: blur(22px) saturate(160%);
+          border-bottom: 1px solid rgba(60,45,20,0.18);
+          z-index: 10;
+        }
+        .bc-topbar-left {
+          display: flex;
+          align-items: center;
+          gap: 0.4rem;
+          flex-wrap: wrap;
+          min-width: 0;
+          flex: 1 1 auto;
+        }
+        .bc-topbar-right {
+          display: flex;
+          align-items: center;
+          gap: 0.5rem;
+          flex-shrink: 0;
+          margin-left: auto;
+        }
+        .bc-chat-body {
+          position: relative;
+          flex: 1;
+          display: flex;
+          overflow: hidden;
+        }
+        .bc-panel {
+          width: 240px;
+          flex-shrink: 0;
+          border-left: 1px solid ${T.border};
+          background: ${T.s0};
+          display: flex;
+          flex-direction: column;
+          overflow: hidden;
+        }
+        .bc-panel-backdrop {
+          display: none;
+        }
+        @media (max-width: 767px) {
+          .bc-panel {
+            position: absolute;
+            top: 0;
+            right: 0;
+            bottom: 0;
+            width: min(280px, 85vw);
+            z-index: 30;
+            box-shadow: -8px 0 24px rgba(42,32,24,0.18);
+          }
+          .bc-panel-backdrop {
+            display: block;
+            position: absolute;
+            inset: 0;
+            background: rgba(42,32,24,0.35);
+            z-index: 25;
+          }
+        }
+      `}</style>
       <div style={{ height:'100dvh', display:'flex', flexDirection:'column', background:'#EDE3CE', color:T.text, overflow:'hidden' }}>
 
-        {/* Top bar — 56px (matches --navbar-height token) */}
-        <div style={{ flexShrink:0, padding:'0 1rem', height:56, display:'flex', alignItems:'center', justifyContent:'space-between', background:'rgba(250,244,230,0.92)', backdropFilter:'blur(22px) saturate(160%)', WebkitBackdropFilter:'blur(22px) saturate(160%)', borderBottom:`1px solid rgba(60,45,20,0.18)`, zIndex:10 }}>
-          <div style={{ display:'flex', alignItems:'center', gap:'0.5rem' }}>
+        {/* Top bar — wraps gracefully on narrow mobile viewports */}
+        <div className="bc-topbar">
+          <div className="bc-topbar-left">
             <Flame size={16} style={{ color:T.orange }} />
             <span style={{ fontSize:'1rem', fontWeight:700, letterSpacing:'-0.03em', color:T.text }}>Burn Chat</span>
             {/* Creator badge pill — 10px is acceptable for a single-word identifier badge */}
@@ -1200,19 +1289,22 @@ export default function BurnChatPage({ token }) {
                 ⚠️ No E2E
               </span>
             ) : e2eReady && e2eFingerprint ? (
-              <span
-                title={`E2E encrypted — server cannot read messages.\n\nSession code: ${e2eFingerprint}\nAll participants should see the same code. If someone's code differs, the server may be substituting keys — leave immediately.`}
+              <button
+                type="button"
+                onClick={() => setFingerprintOpen(v => !v)}
+                aria-expanded={fingerprintOpen}
+                aria-label={`Session verification code ${e2eFingerprint.match(/.{1,4}/g)?.join('-') || e2eFingerprint}`}
                 style={{
                   fontSize:'0.625rem', fontWeight:700, letterSpacing:'0.06em',
                   color:T.green, background:'rgba(63,125,58,0.08)',
                   border:'1px solid rgba(63,125,58,0.22)', borderRadius:'999px',
-                  padding:'0.175rem 0.5rem', cursor:'help', fontFamily:T.mono,
+                  padding:'0.25rem 0.55rem', cursor:'pointer', fontFamily:T.mono,
                   display:'flex', alignItems:'center', gap:'0.3rem',
                   transition:'opacity 0.3s ease',
                 }}
               >
                 🔐 {e2eFingerprint.match(/.{1,4}/g)?.join('-') || e2eFingerprint}
-              </span>
+              </button>
             ) : (
               <span
                 title="E2E key exchange in progress…"
@@ -1230,19 +1322,23 @@ export default function BurnChatPage({ token }) {
             )}
           </div>
 
-          <div style={{ display:'flex', alignItems:'center', gap:'0.75rem' }}>
+          <div className="bc-topbar-right">
             {/* Connection status dot */}
             <ConnStatusDot status={connStatus} />
 
             {/* Participant count — click to open panel */}
             <button
+              type="button"
               onClick={() => setPanelOpen(v => !v)}
               title="Participants"
+              aria-label={`Toggle participants panel (${participants})`}
+              aria-expanded={panelOpen}
               style={{
-                display:'flex', alignItems:'center', gap:'0.3rem',
+                minHeight:40, minWidth:40,
+                display:'flex', alignItems:'center', justifyContent:'center', gap:'0.3rem',
                 background: panelOpen ? 'rgba(196,70,26,0.08)' : 'transparent',
                 border: panelOpen ? '1px solid rgba(196,70,26,0.2)' : '1px solid transparent',
-                borderRadius:'0.375rem', padding:'0.2rem 0.4rem',
+                borderRadius:'0.375rem', padding:'0.25rem 0.5rem',
                 cursor:'pointer', transition:'all 0.15s',
               }}
             >
@@ -1268,11 +1364,62 @@ export default function BurnChatPage({ token }) {
             )}
 
             {/* Copy link */}
-            <button onClick={copy} title="Copy share link" style={{ width:28, height:28, borderRadius:'0.375rem', background:'rgba(60,45,20,0.06)', border:`1px solid ${copyFailed ? 'rgba(179,58,46,0.4)' : T.border}`, display:'flex', alignItems:'center', justifyContent:'center', cursor:'pointer', color:copied ? T.green : copyFailed ? T.red : T.textS }}>
-              {copied ? <CheckCircle2 size={13} /> : copyFailed ? <AlertTriangle size={13} /> : <Copy size={13} />}
+            <button type="button" onClick={copy} title="Copy share link" aria-label="Copy share link" style={{ minWidth:40, minHeight:40, borderRadius:'0.375rem', background:'rgba(60,45,20,0.06)', border:`1px solid ${copyFailed ? 'rgba(179,58,46,0.4)' : T.border}`, display:'flex', alignItems:'center', justifyContent:'center', cursor:'pointer', color:copied ? T.green : copyFailed ? T.red : T.textS }}>
+              {copied ? <CheckCircle2 size={14} /> : copyFailed ? <AlertTriangle size={14} /> : <Copy size={14} />}
             </button>
+
+            {/* Leave room */}
+            <RouterSafeLink
+              to="/burn-chat"
+              onClick={() => { wsRef.current?.close(1000, 'User left room'); }}
+              title="Leave Burn Chat"
+              aria-label="Leave Burn Chat"
+              style={{
+                minHeight:40, padding:'0 0.7rem', borderRadius:'0.375rem',
+                background:'rgba(179,58,46,0.08)', border:'1px solid rgba(179,58,46,0.22)',
+                display:'inline-flex', alignItems:'center', gap:'0.3rem',
+                color:'#B33A2E', fontSize:'0.75rem', fontWeight:600, textDecoration:'none',
+              }}
+            >
+              <LogOut size={12} />
+              <span>Leave</span>
+            </RouterSafeLink>
           </div>
         </div>
+
+        {/* Session fingerprint verification card (tap/click accessible on mobile + desktop) */}
+        {fingerprintOpen && e2eReady && e2eFingerprint && (
+          <div
+            role="region"
+            aria-label="Session verification details"
+            style={{
+              flexShrink:0, padding:'0.625rem 1rem',
+              background:'rgba(63,125,58,0.08)', borderBottom:'1px solid rgba(63,125,58,0.22)',
+              display:'flex', alignItems:'center', justifyContent:'space-between', gap:'0.75rem', flexWrap:'wrap',
+            }}
+          >
+            <div style={{ minWidth:0, flex:1 }}>
+              <p style={{ fontSize:'0.8125rem', fontWeight:600, color:T.green, margin:'0 0 0.15rem' }}>
+                E2E Encrypted · Verification Code: <code style={{ fontFamily:T.mono }}>{e2eFingerprint.match(/.{1,4}/g)?.join('-') || e2eFingerprint}</code>
+              </p>
+              <p style={{ fontSize:'0.75rem', color:T.textS, margin:0, lineHeight:1.45 }}>
+                All participants must see this exact same code. If someone&apos;s code differs, leave the room immediately.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFingerprintOpen(false)}
+              aria-label="Close verification code details"
+              style={{
+                minWidth:32, minHeight:32, borderRadius:'0.375rem',
+                border:'1px solid rgba(63,125,58,0.25)', background:'rgba(250,244,230,0.75)',
+                color:T.green, cursor:'pointer', display:'flex', alignItems:'center', justifyContent:'center',
+              }}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
 
         {/* Copy-failed toast */}
         {copyFailed && (
@@ -1341,7 +1488,7 @@ export default function BurnChatPage({ token }) {
         )}
 
         {/* Body: messages + optional participants panel */}
-        <div style={{ flex: 1, display: 'flex', overflow: 'hidden' }}>
+        <div className="bc-chat-body">
 
           {/* Messages area */}
           <div style={{ flex: 1, overflowY: 'auto', padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.375rem' }}>
@@ -1364,18 +1511,25 @@ export default function BurnChatPage({ token }) {
             <div ref={bottomRef} />
           </div>
 
-          {/* Participant panel — slide in when panelOpen */}
+          {/* Participant panel — slide-over drawer on mobile, side rail on desktop */}
           {panelOpen && (
-            <ParticipantPanel
-              participantList={participantList}
-              myWsId={myWsIdRef.current}
-              isCreator={isCreator}
-              roomLocked={roomLocked}
-              onKick={kick}
-              onToggleLock={toggleLock}
-              onExtendTtl={extendTtl}
-              onClose={() => setPanelOpen(false)}
-            />
+            <>
+              <div
+                className="bc-panel-backdrop"
+                onClick={() => setPanelOpen(false)}
+                aria-hidden="true"
+              />
+              <ParticipantPanel
+                participantList={participantList}
+                myWsId={myWsIdRef.current}
+                isCreator={isCreator}
+                roomLocked={roomLocked}
+                onKick={kick}
+                onToggleLock={toggleLock}
+                onExtendTtl={extendTtl}
+                onClose={() => setPanelOpen(false)}
+              />
+            </>
           )}
         </div>
 

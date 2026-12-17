@@ -37,8 +37,8 @@ const T = {
   /* Text — ink on cream */
   textPrimary:   '#2A2018',
   textSecondary: '#55483A',
-  textTertiary:  '#857358',
-  textDim:       '#A2916F',
+  textTertiary:  '#6D5C43',
+  textDim:       '#736249',
 
   /* Borders — pencil lines */
   border:      'rgba(60,45,20,0.16)',
@@ -731,8 +731,8 @@ export default function BurnChatLandingPage() {
               >
                 Burn Chat
               </span>
-              {/* Decorative "Burns When Done" — kept purposefully dim */}
-              <span style={{ display: 'block', color: '#303030', marginTop: '0.04em' }}>
+              {/* Subline */}
+              <span style={{ display: 'block', color: T.textSecondary, marginTop: '0.04em' }}>
                 Burns When Done
               </span>
             </h1>
