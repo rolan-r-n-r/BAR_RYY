@@ -1,6 +1,6 @@
 import React, { useState, useId } from 'react';
 import {
-  Eye, Clock, Lock, Webhook, Server, Download,
+  Eye, EyeOff, Clock, Lock, Webhook, Server, Download,
   RefreshCw, Mail, Check, X, Plus, Users, ChevronDown,
 } from 'lucide-react';
 
@@ -17,11 +17,11 @@ const T = {
   goldBorder:  'rgba(180,121,30,0.22)',
   goldBorderH: 'rgba(180,121,30,0.38)',
 
-  /* Text — all WCAG AA against #070707 */
+  /* Text — WCAG AA verified against #FAF4E6 / #EDE3CE */
   textPrimary:   '#2A2018',    /* 15.8:1 AAA */
-  textSecondary: '#55483A',    /*  6.3:1  AA */
-  textTertiary:  '#857358',    /*  4.9:1  AA */
-  textDim:       '#A2916F',    /*  3.6:1  decorative only */
+  textSecondary: '#55483A',    /*  8.0:1 AA  */
+  textTertiary:  '#6D5C43',    /*  5.8:1 AA  */
+  textDim:       '#736249',    /*  5.4:1 AA  */
 
   /* Surfaces */
   surface0: '#FAF4E6',
@@ -52,7 +52,7 @@ const T = {
    - Color: #404040 → T.textTertiary (#636363) — raised to AA
    - Icon: size={10} → size={12}
 ───────────────────────────────────────────────────────────── */
-function SectionLabel({ icon: Icon, children }) {
+function SectionLabel({ icon: Icon, htmlFor, children }) {
   return (
     <div
       style={{
@@ -66,7 +66,8 @@ function SectionLabel({ icon: Icon, children }) {
           style={{ color: T.textTertiary, flexShrink: 0 }}
         />
       )}
-      <span
+      <label
+        htmlFor={htmlFor}
         style={{
           fontSize: '0.75rem',           /* 12px — raised from 11px */
           fontWeight: 700,
@@ -76,7 +77,7 @@ function SectionLabel({ icon: Icon, children }) {
         }}
       >
         {children}
-      </span>
+      </label>
     </div>
   );
 }
@@ -160,8 +161,8 @@ function ModeCard({ active, icon: Icon, label, sub, onClick }) {
       {/* Sub-description — raised from 11px #3a3a3a to 12px #505050 */}
       <p
         style={{
-          fontSize: '0.75rem',           /* 12px — raised from 11px */
-          color: '#857358',              /* raised from #3a3a3a (near-invisible) */
+          fontSize: '0.75rem',           /* 12px */
+          color: '#6D5C43',
           lineHeight: 1.45,
           margin: 0,
         }}
@@ -238,8 +239,8 @@ function ToggleRow({ checked, onChange, label, description }) {
         </p>
         <p
           style={{
-            fontSize: '0.75rem',         /* 12px — raised from 11px */
-            color: '#857358',            /* raised from #3a3a3a (near-invisible) */
+            fontSize: '0.75rem',         /* 12px */
+            color: '#6D5C43',
             lineHeight: 1.5,
             margin: 0,
           }}
@@ -499,8 +500,8 @@ function RefreshCard({ isActive, icon: Icon, label, sub, onClick, disabled = fal
       </div>
       <p
         style={{
-          fontSize: '0.75rem',           /* 12px — raised from 11px */
-          color: '#857358',              /* raised from #3a3a3a */
+          fontSize: '0.75rem',           /* 12px */
+          color: '#6D5C43',
           lineHeight: 1.4, margin: 0,
         }}
       >
@@ -534,7 +535,13 @@ export function validatePasswordInput(pw) {
 }
 
 const RulesPanel = ({ rules, onRulesChange }) => {
+  const passwordInputId = useId();
+  const passwordErrorId = useId();
   const [expiryCapped, setExpiryCapped] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+  const [refreshMode, setRefreshMode] = useState(() =>
+    (rules.autoRefreshSeconds || 0) > 0 ? 'auto' : 'threshold'
+  );
   const set = (patch) => onRulesChange({ ...rules, ...patch });
 
   const handleExpiryChange = (value, unit) => {
@@ -549,8 +556,15 @@ const RulesPanel = ({ rules, onRulesChange }) => {
   };
 
   const singleViewBurn = (rules.maxViews || 1) <= 1;
-  const isViewThreshold = !singleViewBurn && ((rules.viewRefreshMinutes || 0) > 0 || !(rules.autoRefreshSeconds || 0));
+  const effectiveRefreshMode =
+    (rules.viewRefreshMinutes || 0) > 0
+      ? 'threshold'
+      : (rules.autoRefreshSeconds || 0) > 0
+        ? 'auto'
+        : refreshMode;
+  const isViewThreshold = !singleViewBurn && effectiveRefreshMode === 'threshold';
   const passwordError = validatePasswordInput(rules.password || '');
+  const missingOtpEmails = rules.storageMode === 'server' && Boolean(rules.requireOtp) && !(rules.otpEmails && rules.otpEmails.length > 0);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
@@ -566,7 +580,18 @@ const RulesPanel = ({ rules, onRulesChange }) => {
             icon={Download}
             label="Client-Side"
             sub="Download .bar file"
-            onClick={() => set({ storageMode: 'client' })}
+            onClick={() => {
+              setRefreshMode('threshold');
+              set({
+                storageMode: 'client',
+                maxViews: 1,
+                viewOnly: false,
+                requireOtp: false,
+                otpEmails: [],
+                viewRefreshMinutes: 0,
+                autoRefreshSeconds: 0,
+              });
+            }}
           />
           <ModeCard
             active={rules.storageMode === 'server'}
@@ -605,8 +630,8 @@ const RulesPanel = ({ rules, onRulesChange }) => {
         >
           <p
             style={{
-              fontSize: '0.8125rem',     /* 13px — inline explanatory text */
-              color: '#857358',          /* raised from #303030 */
+              fontSize: '0.8125rem',     /* 13px */
+              color: '#6D5C43',
               lineHeight: 1.55, margin: 0,
             }}
           >
@@ -686,14 +711,22 @@ const RulesPanel = ({ rules, onRulesChange }) => {
                 label="View Threshold"
                 sub={singleViewBurn ? 'Requires Max Views > 1' : 'Prevents rapid refresh'}
                 disabled={singleViewBurn}
-                onClick={() => { if (!singleViewBurn) set({ viewRefreshMinutes: rules.viewRefreshMinutes || 5, autoRefreshSeconds: 0 }); }}
+                onClick={() => {
+                  if (!singleViewBurn) {
+                    setRefreshMode('threshold');
+                    set({ viewRefreshMinutes: rules.viewRefreshMinutes || 5, autoRefreshSeconds: 0 });
+                  }
+                }}
               />
               <RefreshCard
                 isActive={!isViewThreshold}
                 icon={RefreshCw}
                 label="Auto-Refresh"
                 sub="Hides preview after delay"
-                onClick={() => set({ viewRefreshMinutes: 0, autoRefreshSeconds: rules.autoRefreshSeconds || 30 })}
+                onClick={() => {
+                  setRefreshMode('auto');
+                  set({ viewRefreshMinutes: 0, autoRefreshSeconds: rules.autoRefreshSeconds || 30 });
+                }}
               />
             </div>
 
@@ -743,20 +776,50 @@ const RulesPanel = ({ rules, onRulesChange }) => {
           PASSWORD PROTECTION
       ══════════════════════════════════════════ */}
       <div style={{ marginBottom: '0.875rem' }}>
-        <SectionLabel icon={Lock}>Password Protection</SectionLabel>
-        <input
-          type="password"
-          value={rules.password || ''}
-          onChange={e => set({ password: e.target.value })}
-          maxLength={128}
-          className="input-field"
-          placeholder="Leave blank for no password"
-          autoComplete="new-password"
-          aria-label="Container password"
-          aria-invalid={Boolean(passwordError)}
-        />
+        <SectionLabel icon={Lock} htmlFor={passwordInputId}>Password Protection</SectionLabel>
+        <div style={{ position: 'relative' }}>
+          <input
+            id={passwordInputId}
+            type={showPassword ? 'text' : 'password'}
+            value={rules.password || ''}
+            onChange={e => set({ password: e.target.value })}
+            maxLength={128}
+            className="input-field"
+            style={{ paddingRight: '2.75rem' }}
+            placeholder="Leave blank for no password"
+            autoComplete="new-password"
+            aria-label="Container password"
+            aria-invalid={Boolean(passwordError)}
+            aria-describedby={passwordError ? passwordErrorId : undefined}
+          />
+          <button
+            type="button"
+            onClick={() => setShowPassword(v => !v)}
+            aria-label="Toggle visibility"
+            aria-pressed={showPassword}
+            style={{
+              position: 'absolute',
+              right: '0.25rem',
+              top: '50%',
+              transform: 'translateY(-50%)',
+              width: 36,
+              height: 36,
+              borderRadius: '0.375rem',
+              border: 'none',
+              background: 'transparent',
+              color: T.textTertiary,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+            }}
+          >
+            {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+          </button>
+        </div>
         {passwordError && (
           <p
+            id={passwordErrorId}
             role="alert"
             style={{
               fontSize: '0.75rem',
@@ -806,10 +869,24 @@ const RulesPanel = ({ rules, onRulesChange }) => {
               description="6-digit code sent to recipient's email"
             />
             {rules.requireOtp && (
-              <OtpEmailManager
-                emails={rules.otpEmails || []}
-                onChange={emails => set({ otpEmails: emails })}
-              />
+              <>
+                <OtpEmailManager
+                  emails={rules.otpEmails || []}
+                  onChange={emails => set({ otpEmails: emails })}
+                />
+                {missingOtpEmails && (
+                  <p
+                    role="alert"
+                    style={{
+                      fontSize: '0.75rem',
+                      color: T.red,
+                      marginTop: '0.375rem',
+                    }}
+                  >
+                    Add at least one authorized email address to enable OTP protection.
+                  </p>
+                )}
+              </>
             )}
           </div>
         </>
