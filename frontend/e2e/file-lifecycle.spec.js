@@ -5,7 +5,7 @@ test.describe('File Lifecycle & Navigation E2E Flow', () => {
     await page.goto('/');
 
     // Verify landing page branding and features
-    await expect(page.getByText('AES-256 Encryption', { exact: false }).first()).toBeVisible();
+    await expect(page.getByText('Fernet AES Encryption', { exact: false }).first()).toBeVisible();
     const startSealingBtn = page.getByRole('button', { name: /Start Sealing/i }).first();
     await expect(startSealingBtn).toBeVisible();
 
