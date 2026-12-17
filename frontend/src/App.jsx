@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { Routes, Route, useParams } from "react-router-dom";
+import React, { useState, useEffect, lazy, Suspense } from "react";
+import { Routes, Route, useParams, Link } from "react-router-dom";
 import axios from "./config/axios";
 import {
   Download,
@@ -19,22 +19,44 @@ import {
   Github,
   ExternalLink,
   FileCheck,
+  Flame,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import FileUpload from "./components/FileUpload";
 import RulesPanel, { validatePasswordInput } from "./components/RulesPanel";
-import SharePage from "./components/SharePage";
-import AnalyticsDashboard from "./components/AnalyticsDashboard";
 import Toast from "./components/Toast";
-import DecryptPage from "./components/DecryptPage";
 import SEO from "./components/SEO";
-import SEOContent from "./components/SEOContent";
-import LandingPage from "./components/LandingPage";
 import ErrorModal from "./components/ErrorModal";
-import BurnChatPage from "./components/BurnChatPage";
-import BurnChatLandingPage from "./components/BurnChatLandingPage";
 import DynamicQRCode from "./components/DynamicQRCode";
+import PrivacyProvider from "./components/PrivacyProtection";
 import { copyToClipboard } from "./utils/clipboard";
+
+const SharePage = lazy(() => import("./components/SharePage"));
+const AnalyticsDashboard = lazy(() => import("./components/AnalyticsDashboard"));
+const DecryptPage = lazy(() => import("./components/DecryptPage"));
+const SEOContent = lazy(() => import("./components/SEOContent"));
+const LandingPage = lazy(() => import("./components/LandingPage"));
+const BurnChatPage = lazy(() => import("./components/BurnChatPage"));
+const BurnChatLandingPage = lazy(() => import("./components/BurnChatLandingPage"));
+
+function RouteFallback() {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      style={{
+        minHeight: "60vh",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        color: "#55483A",
+        fontSize: "0.875rem",
+      }}
+    >
+      Loading…
+    </div>
+  );
+}
 
 /* ─────────────────────────────────────────────────────────────
    CONSTANTS
@@ -69,8 +91,8 @@ const T = {
   /* Text — ink on cream (contrast vs #EDE3CE) */
   textPrimary:   "#2A2018",   /* ~13:1  AAA */
   textSecondary: "#55483A",   /*  ~7:1  AA  */
-  textTertiary:  "#857358",   /* ~4.8:1 AA  */
-  textDim:       "#A2916F",   /* decorative only */
+  textTertiary:  "#6D5C43",   /* ~5.0:1 AA  */
+  textDim:       "#736249",   /* ~4.6:1 AA  */
 
   /* Borders — pencil/ink lines */
   border:       "rgba(60,45,20,0.16)",
@@ -154,6 +176,19 @@ function AppNav({ showDecrypt, onToggleDecrypt }) {
           opacity: 0.85;
           transform: translateY(-1px);
         }
+        @media (max-width: 479px) {
+          .app-nav-toggle {
+            padding: 0.35rem 0.5rem;
+            font-size: 0.78125rem;
+            gap: 0.2rem;
+          }
+          .app-nav-actions {
+            gap: 0.35rem !important;
+          }
+          .app-nav-brand-text {
+            font-size: 1.2rem !important;
+          }
+        }
       `}</style>
 
       <nav className="app-navbar" role="navigation" aria-label="App navigation">
@@ -166,8 +201,8 @@ function AppNav({ showDecrypt, onToggleDecrypt }) {
           }}
         >
           {/* ── Logo ── */}
-          <a
-            href="/"
+          <Link
+            to="/"
             style={{ display: "flex", alignItems: "center", gap: "0.5rem", textDecoration: "none", flexShrink: 0 }}
             aria-label="BAR Web home"
           >
@@ -181,6 +216,7 @@ function AppNav({ showDecrypt, onToggleDecrypt }) {
               <PackageOpen size={14} style={{ color: T.gold }} />
             </div>
             <span
+              className="app-nav-brand-text"
               style={{
                 fontFamily: T.hand,
                 fontSize: "1.5rem",
@@ -192,10 +228,19 @@ function AppNav({ showDecrypt, onToggleDecrypt }) {
             >
               BAR<span style={{ color: T.gold, fontWeight: 400 }}>.web</span>
             </span>
-          </a>
+          </Link>
 
-          {/* ── Toggle: Create ↔ Decrypt ── */}
-          <div style={{ flexShrink: 0 }}>
+          {/* ── Right actions: Burn Chat link + Create ↔ Decrypt toggle ── */}
+          <div className="app-nav-actions" style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexShrink: 0 }}>
+            <Link
+              to="/burn-chat"
+              className="app-nav-toggle create"
+              style={{ textDecoration: "none" }}
+              aria-label="Open Burn Chat"
+            >
+              <Flame size={13} style={{ color: "#C4461A" }} />
+              <span>Burn Chat</span>
+            </Link>
             <button
               onClick={onToggleDecrypt}
               className={`app-nav-toggle ${showDecrypt ? "decrypt" : "create"}`}
@@ -370,7 +415,7 @@ function ContainerPreview({ uploadedFile, rules }) {
    SEAL BUTTON
    Full-width CTA inside the rules panel card.
 ───────────────────────────────────────────────────────────── */
-function SealButton({ onClick, disabled, isSealing }) {
+function SealButton({ onClick, disabled, isSealing, disabledReason }) {
   return (
     <div style={{ padding: "1rem 1.25rem", borderTop: `1px solid ${T.border}` }}>
       <button
@@ -410,7 +455,7 @@ function SealButton({ onClick, disabled, isSealing }) {
             letterSpacing: "0.01em",
           }}
         >
-          {disabled ? "Upload a file to continue" : "Encrypted at rest · Ephemeral auto-destruction"}
+          {disabled ? (disabledReason || "Upload a file to continue") : "Encrypted at rest · Ephemeral auto-destruction"}
         </p>
       )}
     </div>
@@ -775,7 +820,16 @@ export async function decodeBase64ToBlob(base64, mimeType = "application/octet-s
   return new Blob(parts, { type: mimeType });
 }
 
-function MainApp() {
+function formatApiError(err, fallback) {
+  const detail = err?.response?.data?.detail;
+  if (detail) {
+    const clean = (m) => String(m || "").replace(/^Value error,\s*/i, "");
+    return Array.isArray(detail) ? detail.map((e) => clean(e.msg)).join("; ") : clean(detail);
+  }
+  return err?.message ? `${fallback}: ${err.message}` : fallback;
+}
+
+function MainApp({ initialDecrypt = false }) {
   const [uploadedFile, setUploadedFile]     = useState(null);
   const [fileInfo, setFileInfo]             = useState(null);
   const [filePreview, setFilePreview]       = useState(null);
@@ -797,12 +851,24 @@ function MainApp() {
   const [isSealing, setIsSealing]           = useState(false);
   const [toast, setToast]                   = useState(null);
   const [showAnalytics, setShowAnalytics]   = useState(false);
-  const [showDecrypt, setShowDecrypt]       = useState(false);
+  const [showDecrypt, setShowDecrypt]       = useState(initialDecrypt);
   const [error, setError]                   = useState(null);
+
+  useEffect(() => {
+    setShowDecrypt(initialDecrypt);
+  }, [initialDecrypt]);
 
   const showToast = (message, type = "success") => setToast({ message, type });
 
   const passwordError = validatePasswordInput(rules.password || "");
+  const missingOtpEmails = rules.storageMode === "server" && Boolean(rules.requireOtp) && (!rules.otpEmails || rules.otpEmails.length === 0);
+  const sealDisabledReason = !uploadedFile
+    ? "Upload a file to continue"
+    : passwordError
+      ? "Fix password requirements above"
+      : missingOtpEmails
+        ? "Add at least one authorized OTP email"
+        : null;
 
   /* ── File upload ── */
   const handleFileSelect = async (file) => {
@@ -817,12 +883,7 @@ function MainApp() {
       setFileInfo(response.data);
       setFilePreview(response.data.preview || null);
     } catch (err) {
-      let msg = "Failed to upload file";
-      if (err.response?.data?.detail) {
-        const d = err.response.data.detail;
-        msg = Array.isArray(d) ? d.map(e => e.msg).join("; ") : d;
-      } else if (err.message) msg += ": " + err.message;
-      setError(msg);
+      setError(formatApiError(err, "Failed to upload file"));
     }
   };
 
@@ -835,31 +896,31 @@ function MainApp() {
   const handleSealContainer = async () => {
     if (!fileInfo) { setError("No file uploaded"); return; }
     if (passwordError) { setError(passwordError); return; }
+    if (missingOtpEmails) {
+      setError("Add at least one authorized email address when Require Email OTP is enabled.");
+      return;
+    }
     setIsSealing(true); setError(null);
     try {
+      const isServerMode = rules.storageMode === "server";
       const sealData = {
         temp_filename:        fileInfo.temp_filename,
-        max_views:            rules.maxViews,
+        max_views:            isServerMode ? rules.maxViews : 1,
         expiry_minutes:       rules.expiryMinutes,
         password:             rules.password || null,
         webhook_url:          (rules.webhookUrl && rules.webhookUrl.trim()) || null,
-        view_only:            rules.viewOnly || false,
-        storage_mode:         rules.storageMode || "client",
-        require_otp:          rules.requireOtp || false,
-        otp_emails:           (rules.otpEmails && rules.otpEmails.length > 0) ? rules.otpEmails : null,
-        view_refresh_minutes: rules.viewRefreshMinutes || 0,
-        auto_refresh_seconds: rules.autoRefreshSeconds || 0,
+        view_only:            isServerMode ? (rules.viewOnly || false) : false,
+        storage_mode:         isServerMode ? "server" : "client",
+        require_otp:          isServerMode ? (rules.requireOtp || false) : false,
+        otp_emails:           (isServerMode && rules.requireOtp && rules.otpEmails?.length > 0) ? rules.otpEmails : null,
+        view_refresh_minutes: isServerMode ? (rules.viewRefreshMinutes || 0) : 0,
+        auto_refresh_seconds: isServerMode ? (rules.autoRefreshSeconds || 0) : 0,
       };
       const response = await axios.post("/seal", sealData);
       setBarResult(response.data);
       setUploadedFile(null); setFileInfo(null);
     } catch (err) {
-      let msg = "Failed to seal container";
-      if (err.response?.data?.detail) {
-        const d = err.response.data.detail;
-        msg = Array.isArray(d) ? d.map(e => e.msg).join("; ") : d;
-      } else if (err.message) msg += ": " + err.message;
-      setError(msg);
+      setError(formatApiError(err, "Failed to seal container"));
     } finally {
       setIsSealing(false);
     }
@@ -896,7 +957,7 @@ function MainApp() {
     >
       <SEO
         title="Encrypt &amp; Seal Files — BAR Web | Self-Destructing File Sharing"
-        description="Seal confidential files with AES-256 military-grade encryption, view limits, and self-destruct timers. Client and server storage modes with zero-knowledge security."
+        description="Seal confidential files with Fernet AES encryption, HMAC-SHA256 integrity, view limits, and self-destruct timers across client and server storage modes."
         url="https://bar-rnr.vercel.app/app"
       />
 
@@ -932,7 +993,9 @@ function MainApp() {
           {/* ── DECRYPT VIEW ── */}
           {showDecrypt ? (
             <div style={{ paddingTop: "2.5rem" }}>
-              <DecryptPage onBack={() => setShowDecrypt(false)} />
+              <Suspense fallback={<RouteFallback />}>
+                <DecryptPage onBack={() => setShowDecrypt(false)} />
+              </Suspense>
             </div>
 
           /* ── RESULT VIEW ── */
@@ -1084,15 +1147,18 @@ function MainApp() {
                   </div>
                   <SealButton
                     onClick={handleSealContainer}
-                    disabled={isSealing || !uploadedFile || Boolean(passwordError)}
+                    disabled={isSealing || !uploadedFile || Boolean(passwordError) || missingOtpEmails}
                     isSealing={isSealing}
+                    disabledReason={sealDisabledReason}
                   />
                 </div>
               </div>
 
               {/* SEO and educational content — below the fold */}
               <div style={{ marginTop: "5rem" }}>
-                <SEOContent />
+                <Suspense fallback={null}>
+                  <SEOContent />
+                </Suspense>
               </div>
             </motion.div>
           )}
@@ -1104,11 +1170,13 @@ function MainApp() {
 
       {/* Analytics modal */}
       {showAnalytics && barResult?.access_token && barResult?.analytics_key && (
-        <AnalyticsDashboard
-          token={barResult.access_token}
-          analyticsKey={barResult.analytics_key}
-          onClose={() => setShowAnalytics(false)}
-        />
+        <Suspense fallback={null}>
+          <AnalyticsDashboard
+            token={barResult.access_token}
+            analyticsKey={barResult.analytics_key}
+            onClose={() => setShowAnalytics(false)}
+          />
+        </Suspense>
       )}
 
       {/* Footer */}
@@ -1156,15 +1224,77 @@ function MainApp() {
 /* ─────────────────────────────────────────────────────────────
    APP ROOT — routing
 ───────────────────────────────────────────────────────────── */
+function NotFoundPage() {
+  return (
+    <div
+      style={{
+        minHeight: "100vh",
+        background: T.bg,
+        color: T.textPrimary,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        padding: "1.5rem",
+      }}
+    >
+      <div
+        style={{
+          maxWidth: 440,
+          width: "100%",
+          padding: "2rem",
+          borderRadius: "var(--r4)",
+          border: `1px solid ${T.border}`,
+          background: T.surface0,
+          textAlign: "center",
+          boxShadow: "0 1px 3px rgba(60,45,20,0.06), 0 8px 24px rgba(60,45,20,0.08)",
+        }}
+      >
+        <p
+          style={{
+            fontSize: "var(--text-xs)",
+            fontWeight: 700,
+            letterSpacing: "0.08em",
+            textTransform: "uppercase",
+            color: T.gold,
+            marginBottom: "0.5rem",
+          }}
+        >
+          404 · Route Not Found
+        </p>
+        <h1 style={{ fontSize: "1.5rem", fontWeight: 700, marginBottom: "0.625rem" }}>
+          This page doesn&apos;t exist
+        </h1>
+        <p style={{ fontSize: "var(--text-sm)", color: T.textSecondary, lineHeight: 1.6, marginBottom: "1.5rem" }}>
+          The container or page URL you entered is invalid or may have expired.
+        </p>
+        <div style={{ display: "flex", gap: "0.625rem", justifyContent: "center", flexWrap: "wrap" }}>
+          <Link to="/app" className="btn-primary" style={{ textDecoration: "none", fontSize: "var(--text-sm)" }}>
+            Open BAR App
+          </Link>
+          <Link to="/" className="btn-ghost" style={{ textDecoration: "none", fontSize: "var(--text-sm)" }}>
+            Go Home
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function App() {
   return (
-    <Routes>
-      <Route path="/"              element={<LandingPage />} />
-      <Route path="/app"           element={<MainApp />} />
-      <Route path="/burn-chat"     element={<BurnChatLandingPage />} />
-      <Route path="/share/:token"  element={<SharePageWrapper />} />
-      <Route path="/chat/:token"   element={<BurnChatWrapper />} />
-    </Routes>
+    <PrivacyProvider>
+      <Suspense fallback={<RouteFallback />}>
+        <Routes>
+          <Route path="/"              element={<LandingPage />} />
+          <Route path="/app"           element={<MainApp />} />
+          <Route path="/decrypt"       element={<MainApp initialDecrypt={true} />} />
+          <Route path="/burn-chat"     element={<BurnChatLandingPage />} />
+          <Route path="/share/:token"  element={<SharePageWrapper />} />
+          <Route path="/chat/:token"   element={<BurnChatWrapper />} />
+          <Route path="*"              element={<NotFoundPage />} />
+        </Routes>
+      </Suspense>
+    </PrivacyProvider>
   );
 }
 
