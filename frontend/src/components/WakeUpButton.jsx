@@ -18,8 +18,8 @@ const T = {
   /* Text */
   textPrimary:   '#2A2018',
   textSecondary: '#55483A',
-  textTertiary:  '#857358',
-  textDim:       '#857358',
+  textTertiary:  '#6D5C43',
+  textDim:       '#736249',
   /* Surfaces */
   border:      'rgba(60,45,20,0.16)',
   borderHover: 'rgba(60,45,20,0.30)',

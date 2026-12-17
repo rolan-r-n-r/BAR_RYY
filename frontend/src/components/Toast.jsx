@@ -34,6 +34,8 @@ const Toast = ({ message, type = 'success', onClose, duration = 3000 }) => {
 
   return (
     <div
+      role="status"
+      aria-live="polite"
       style={{
         position: 'fixed',
         /* 72px = 56px (new navbar height) + 16px gap */
@@ -69,25 +71,25 @@ const Toast = ({ message, type = 'success', onClose, duration = 3000 }) => {
         {message}
       </p>
       <button
+        type="button"
         onClick={onClose}
+        aria-label="Dismiss notification"
         style={{
           flexShrink: 0,
-          /* 28×28 — better touch target for close action */
-          width: 28,
-          height: 28,
+          width: 36,
+          height: 36,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
           background: 'transparent',
           border: 'none',
           cursor: 'pointer',
-          color: 'rgba(60,45,20,0.35)',
+          color: '#6D5C43',
           borderRadius: '0.375rem',
-          /* Specific transition — more performant than 'all' */
           transition: 'color 0.15s ease',
         }}
-        onMouseOver={e => (e.currentTarget.style.color = 'rgba(60,45,20,0.65)')}
-        onMouseOut={e => (e.currentTarget.style.color = 'rgba(60,45,20,0.30)')}
+        onMouseOver={e => (e.currentTarget.style.color = '#2A2018')}
+        onMouseOut={e => (e.currentTarget.style.color = '#6D5C43')}
       >
         <X size={13} />
       </button>

@@ -1,8 +1,16 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { AlertCircle, X } from 'lucide-react';
 
 const ErrorModal = ({ error, onClose }) => {
+  const dismissBtnRef = useRef(null);
+
+  // Move focus into the dialog when opened
+  useEffect(() => {
+    if (error) {
+      dismissBtnRef.current?.focus();
+    }
+  }, [error]);
   // Auto-dismiss after 8 seconds
   useEffect(() => {
     if (error) {
@@ -42,6 +50,10 @@ const ErrorModal = ({ error, onClose }) => {
           >
             {/* Modal */}
             <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="error-modal-title"
+              aria-describedby="error-modal-desc"
               initial={{ opacity: 0, scale: 0.95, y: 12 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 12 }}
@@ -67,11 +79,12 @@ const ErrorModal = ({ error, onClose }) => {
               <div style={{ padding: '1.75rem 1.5rem' }}>
                 {/* Close button */}
                 <button
+                  type="button"
                   onClick={onClose}
-                  aria-label="Close"
+                  aria-label="Close error dialog"
                   style={{
-                    position: 'absolute', top: '1rem', right: '1rem',
-                    width: 28, height: 28,
+                    position: 'absolute', top: '0.75rem', right: '0.75rem',
+                    width: 36, height: 36,
                     display: 'flex', alignItems: 'center', justifyContent: 'center',
                     background: 'transparent',
                     border: '1px solid transparent',
@@ -110,6 +123,7 @@ const ErrorModal = ({ error, onClose }) => {
 
                 {/* Title */}
                 <h3
+                  id="error-modal-title"
                   style={{
                     fontSize: '1rem', fontWeight: 700, letterSpacing: '-0.025em',
                     color: '#2A2018', textAlign: 'center', marginBottom: '0.875rem',
@@ -128,8 +142,8 @@ const ErrorModal = ({ error, onClose }) => {
                   }}
                 >
                   <p
+                    id="error-modal-desc"
                     style={{
-                      /* Raised from 0.8125rem/#888888 — WCAG AA requires 4.5:1 */
                       fontSize: '0.875rem', color: '#55483A',
                       textAlign: 'center', lineHeight: 1.6,
                     }}
@@ -140,6 +154,8 @@ const ErrorModal = ({ error, onClose }) => {
 
                 {/* Dismiss button */}
                 <button
+                  ref={dismissBtnRef}
+                  type="button"
                   onClick={onClose}
                   style={{
                     width: '100%',
@@ -174,7 +190,7 @@ const ErrorModal = ({ error, onClose }) => {
                     textAlign: 'center',
                     /* Raised from 0.625rem (10px) / #2a2a2a (near-invisible on dark bg) */
                     fontSize: '0.75rem',
-                    color: '#857358',
+                    color: '#6D5C43',
                     marginTop: '0.75rem',
                     letterSpacing: '0.02em',
                   }}

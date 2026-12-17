@@ -29,17 +29,17 @@
   --paper-shadow: rgba(60, 45, 20, 0.16);  /* soft page drop-shadow  */
 
   /* ── Text — INK ──────────────────────────────────────────
-     Dark sepia ink on cream. Contrast ratios vs --bg (#EDE3CE):
-       --text-primary:   ~13:1  ✓ AAA  (near-black ink)
-       --text-secondary:  ~7:1  ✓ AA   (faded ink)
-       --text-tertiary:  ~4.8:1 ✓ AA   (pencil grey)
-       --text-dim:       ~3.4:1 ✗      (decorative / disabled only)
-       --text-muted:     ~2:1   ✗      (non-text decoration only)
+     Dark sepia ink on cream. Contrast ratios vs --bg (#EDE3CE) & --surface-0 (#FAF4E6):
+       --text-primary:   ~13–15:1 ✓ AAA (near-black ink)
+       --text-secondary: ~6.9–8:1 ✓ AA  (faded ink)
+       --text-tertiary:  ~5.0–5.9:1 ✓ AA (warm sepia meta/labels)
+       --text-dim:       ~4.6–5.4:1 ✓ AA (subtle hints / disabled labels)
+       --text-muted:     ~2:1   ✗       (non-text decoration only)
   */
   --text-primary:   #2A2018;   /* headings, key data — dark ink         */
   --text-secondary: #55483A;   /* body copy, descriptions               */
-  --text-tertiary:  #857358;   /* meta labels, timestamps, captions     */
-  --text-dim:       #A2916F;   /* disabled states, placeholders         */
+  --text-tertiary:  #6D5C43;   /* meta labels, timestamps, captions     */
+  --text-dim:       #736249;   /* subtle hints, placeholders            */
   --text-muted:     #C3B48F;   /* purely decorative separators, dots    */
 
   /* ── Gold / Wax Accent ───────────────────────────────────
@@ -248,7 +248,7 @@ body {
 h1, h2, .text-display, .text-headline, .text-subhead {
   font-family: var(--font-hand);
   font-weight: 700;
-  letter-spacing: 0.005em !important;   /* script fonts cramp under negative tracking */
+  letter-spacing: 0.005em;
 }
 /* Caveat renders ~15% small for its point size — nudge up a touch */
 .text-display { font-size: clamp(3rem, 9vw, 7.5rem); line-height: 0.95; }
@@ -1052,6 +1052,12 @@ select.input-field option {
 .upload-zone.dragging {
   border-color: var(--gold-border);
   background: rgba(180, 121, 30, 0.03);
+}
+
+.upload-zone:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+  border-color: var(--gold-border);
 }
 
 

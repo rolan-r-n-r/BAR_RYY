@@ -45,7 +45,7 @@ const BurningAnimation = ({ mode = 'file', onComplete }) => {
         <h2 style={{ fontSize:'1.875rem', fontWeight:700, color:'#2A2018', marginBottom:'0.5rem', letterSpacing:'-0.03em' }}>
           {heading}
         </h2>
-        <p style={{ color:'#857358', maxWidth:'20rem', margin:'0 auto' }}>{body}</p>
+        <p style={{ color:'#6D5C43', maxWidth:'20rem', margin:'0 auto' }}>{body}</p>
 
         <div style={{ width:'12rem', height:'0.25rem', background:'rgba(60,45,20,0.12)', borderRadius:'9999px', marginTop:'2rem', overflow:'hidden' }}>
           <div style={{ height:'100%', background:color, animation:'progress-bar 3s linear forwards', transformOrigin:'left' }} />

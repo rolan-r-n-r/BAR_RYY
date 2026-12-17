@@ -67,7 +67,7 @@ const LoadingStages = ({
                     </p>
                     <p className="text-[#55483A] text-xs mt-0.5">{displayMessage}</p>
                     {estimatedTime && (
-                        <p className="text-[#857358] text-xs mt-1">
+                        <p className="text-[#6D5C43] text-xs mt-1">
                             Estimated time: ~{estimatedTime}s
                         </p>
                     )}
@@ -87,7 +87,7 @@ const LoadingStages = ({
                         style={{ width: `${displayProgress}%` }}
                     />
                 </div>
-                <div className="flex justify-between mt-2 text-xs text-[#857358]">
+                <div className="flex justify-between mt-2 text-xs text-[#6D5C43]">
                     <span className={currentStage === 'connecting' ? stageConfig?.color : ''}>Connect</span>
                     <span className={currentStage === 'authenticating' ? stageConfig?.color : ''}>Auth</span>
                     <span className={currentStage === 'decrypting' ? stageConfig?.color : ''}>Decrypt</span>
@@ -114,7 +114,7 @@ const LoadingStages = ({
                             >
                                 <StageIcon
                                     size={14}
-                                    className={`${isActive ? config.color : isCompleted ? 'text-[#55483A]' : 'text-[#A2916F]'
+                                    className={`${isActive ? config.color : isCompleted ? 'text-[#55483A]' : 'text-[#6D5C43]'
                                         } ${isActive ? 'animate-pulse' : ''}`}
                                 />
                             </div>
