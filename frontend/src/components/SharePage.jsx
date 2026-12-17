@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useId } from 'react';
+import { Link, useInRouterContext } from 'react-router-dom';
 import axios from '../config/axios';
-import { Download, AlertCircle, FileCheck, Mail, Shield, ChevronDown } from 'lucide-react';
+import { Download, AlertCircle, FileCheck, Mail, Shield, ChevronDown, Eye, EyeOff } from 'lucide-react';
 import ContentProtection from './ContentProtection';
 import BurningAnimation from './BurningAnimation';
 import LoadingStages from './LoadingStages';
@@ -32,8 +33,8 @@ const T = {
   /* Text */
   textPrimary:   '#2A2018',
   textSecondary: '#55483A',
-  textTertiary:  '#857358',
-  textDim:       '#857358',
+  textTertiary:  '#6D5C43',
+  textDim:       '#736249',
 
   /* Borders */
   border:      'rgba(60,45,20,0.16)',
@@ -67,7 +68,7 @@ function AlertBlock({ variant = 'error', icon: Icon, children }) {
       {Icon && (
         <Icon size={16} style={{ color: v.color, flexShrink: 0, marginTop: '0.1rem' }} />
       )}
-      <p style={{ fontSize: '0.875rem', color: v.textColor, lineHeight: 1.6, margin: 0 }}>
+      <p style={{ fontSize: '0.875rem', color: v.textColor, lineHeight: 1.6, margin: 0, wordBreak: 'break-word', minWidth: 0 }}>
         {children}
       </p>
     </div>
@@ -78,7 +79,10 @@ function AlertBlock({ variant = 'error', icon: Icon, children }) {
    SHAREPAGE
 ───────────────────────────────────────────────────────────── */
 const SharePage = ({ token }) => {
+  const inRouter = useInRouterContext();
+  const passwordInputId = useId();
   const [password, setPassword]               = useState('');
+  const [showPassword, setShowPassword]       = useState(false);
   const [isLoading, setIsLoading]             = useState(false);
   const [error, setError]                     = useState(null);
   const [fileData, setFileData]               = useState(null);
@@ -220,7 +224,7 @@ const SharePage = ({ token }) => {
       setLoadingProgress(100);
 
       if (viewOnly) {
-        const isTextPreview = retrievedFileName && /\.(txt|md|json|xml|csv)$/i.test(retrievedFileName);
+        const isTextPreview = retrievedFileName && /\.(txt|md|json|xml|csv|html|htm|xhtml)$/i.test(retrievedFileName);
         if (isTextPreview) {
           setTextContent(new TextDecoder().decode(response.data));
           setFileData('text-preview');
@@ -307,7 +311,7 @@ const SharePage = ({ token }) => {
     <>
       <SEO
         title="Secure File Access — BAR Web"
-        description="You have a secure, encrypted file waiting. One-time access protected by AES-256 encryption. The file permanently self-destructs after viewing — open it before it's gone."
+        description="You have a secure, encrypted file waiting. One-time access protected by Fernet AES encryption and HMAC-SHA256 verification. The file permanently self-destructs after viewing — open it before it's gone."
         ogImageAlt="Secure encrypted file — BAR by Rolan"
         url={`${window.location.origin}/share/${token}`}
         noIndex={true}
@@ -337,7 +341,7 @@ const SharePage = ({ token }) => {
           padding: 'clamp(1.25rem, 4vw, 1.75rem)',
         }}
       >
-        <div style={{ width: '100%', maxWidth: 448 }}>
+        <div style={{ width: '100%', maxWidth: (fileData && isViewOnly) ? 720 : 448, transition: 'max-width 0.25s ease' }}>
 
           {/* ── Main card ── */}
           <div
@@ -401,6 +405,7 @@ const SharePage = ({ token }) => {
                 {/* Password field */}
                 <div>
                   <label
+                    htmlFor={passwordInputId}
                     style={{
                       display: 'block', fontSize: '0.875rem',
                       color: T.textSecondary, fontWeight: 500, marginBottom: '0.5rem',
@@ -408,16 +413,43 @@ const SharePage = ({ token }) => {
                   >
                     Password Protection
                   </label>
-                  <input
-                    type="password"
-                    value={password}
-                    onChange={e => setPassword(e.target.value)}
-                    onKeyDown={e => e.key === 'Enter' && !otpPanelOpen && handleDownload()}
-                    placeholder="Enter password if required…"
-                    className="input-field"
-                    style={{ width: '100%' }}
-                    aria-label="Container password"
-                  />
+                  <div style={{ position: 'relative' }}>
+                    <input
+                      id={passwordInputId}
+                      type={showPassword ? 'text' : 'password'}
+                      value={password}
+                      onChange={e => setPassword(e.target.value)}
+                      onKeyDown={e => e.key === 'Enter' && !otpPanelOpen && handleDownload()}
+                      placeholder="Enter password if required…"
+                      className="input-field"
+                      style={{ width: '100%', paddingRight: '2.75rem' }}
+                      aria-label="Container password"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword(v => !v)}
+                      aria-label="Toggle visibility"
+                      aria-pressed={showPassword}
+                      style={{
+                        position: 'absolute',
+                        right: '0.25rem',
+                        top: '50%',
+                        transform: 'translateY(-50%)',
+                        width: 36,
+                        height: 36,
+                        borderRadius: '0.375rem',
+                        border: 'none',
+                        background: 'transparent',
+                        color: T.textTertiary,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
+                  </div>
                 </div>
 
                 {/* ── 2FA Accordion ── */}
@@ -546,7 +578,7 @@ const SharePage = ({ token }) => {
                               Enter the 6-digit code sent to your email.
                             </p>
                             {otpInfo?.message && (
-                              <p style={{ fontSize: '0.8125rem', color: T.textTertiary, textAlign: 'center', fontFamily: T.mono, marginBottom: '0.25rem' }}>
+                              <p style={{ fontSize: '0.8125rem', color: T.textTertiary, textAlign: 'center', fontFamily: T.mono, marginBottom: '0.25rem', wordBreak: 'break-word' }}>
                                 {otpInfo.message}
                               </p>
                             )}
@@ -690,7 +722,7 @@ const SharePage = ({ token }) => {
                     borderRadius: '0.5rem',
                   }}
                 >
-                  <p style={{ fontSize: '0.8125rem', color: 'rgba(180,121,30,0.75)', textAlign: 'left' }}>
+                  <p style={{ fontSize: '0.8125rem', color: '#8F5E16', textAlign: 'left' }}>
                     <strong>Notice:</strong> This file may self-destruct after viewing.
                   </p>
                 </div>
@@ -747,7 +779,7 @@ const SharePage = ({ token }) => {
                     {/* File content area — max-h-[60vh] viewport-relative */}
                     <div style={{ padding: '1rem', maxHeight: '60vh', overflowY: 'auto' }}>
                       {fileName && (
-                        fileName.match(/\.(jpg|jpeg|png|gif|webp|svg)$/i) ? (
+                        fileName.match(/\.(jpg|jpeg|png|gif|webp|svg|bmp)$/i) ? (
                           <img
                             src={fileData} alt={fileName}
                             style={{ maxWidth: '100%', height: 'auto', display: 'block', margin: '0 auto', borderRadius: '0.5rem', pointerEvents: 'none' }}
@@ -772,9 +804,10 @@ const SharePage = ({ token }) => {
                         ) : fileName.match(/\.pdf$/i) ? (
                           <iframe
                             src={fileData} title={fileName}
+                            referrerPolicy="no-referrer"
                             style={{ width: '100%', height: '24rem', borderRadius: '0.5rem', border: `1px solid ${T.border}` }}
                           />
-                        ) : fileName.match(/\.(txt|md|json|xml|csv)$/i) ? (
+                        ) : fileName.match(/\.(txt|md|json|xml|csv|html|htm|xhtml)$/i) ? (
                           <pre
                             style={{
                               width: '100%', height: '24rem', overflow: 'auto', margin: 0,
@@ -814,22 +847,39 @@ const SharePage = ({ token }) => {
           {/* ── Footer link ── */}
           {/* Raised from text-xs uppercase tracking-widest → 14px */}
           <div style={{ textAlign: 'center', marginTop: '1.5rem' }}>
-            <a
-              href="/"
-              style={{
-                fontSize: '0.875rem',              /* raised from text-xs (12px) */
-                color: T.textTertiary,
-                fontWeight: 500,
-                letterSpacing: '0.06em',
-                textTransform: 'uppercase',
-                textDecoration: 'none',
-                transition: 'color 0.18s ease',
-              }}
-              onMouseOver={e => { e.currentTarget.style.color = T.textPrimary; }}
-              onMouseOut={e  => { e.currentTarget.style.color = T.textTertiary; }}
-            >
-              Powered by BAR Web
-            </a>
+            {inRouter ? (
+              <Link
+                to="/"
+                style={{
+                  fontSize: '0.875rem',
+                  color: T.textTertiary,
+                  fontWeight: 500,
+                  letterSpacing: '0.06em',
+                  textTransform: 'uppercase',
+                  textDecoration: 'none',
+                  transition: 'color 0.18s ease',
+                }}
+              >
+                Powered by BAR Web
+              </Link>
+            ) : (
+              <a
+                href="/"
+                style={{
+                  fontSize: '0.875rem',
+                  color: T.textTertiary,
+                  fontWeight: 500,
+                  letterSpacing: '0.06em',
+                  textTransform: 'uppercase',
+                  textDecoration: 'none',
+                  transition: 'color 0.18s ease',
+                }}
+                onMouseOver={e => { e.currentTarget.style.color = T.textPrimary; }}
+                onMouseOut={e  => { e.currentTarget.style.color = T.textTertiary; }}
+              >
+                Powered by BAR Web
+              </a>
+            )}
           </div>
         </div>
       </div>

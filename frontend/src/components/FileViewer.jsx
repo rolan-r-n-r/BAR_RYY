@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { X, Eye, Download, AlertTriangle } from 'lucide-react';
 import Toast from './Toast';
 import ContentProtection from './ContentProtection';
@@ -6,10 +6,29 @@ import ContentProtection from './ContentProtection';
 const FileViewer = ({ fileData, fileName, fileType, onClose, allowDownload = true }) => {
   const [dataUrl, setDataUrl] = useState(null);
   const [toast, setToast] = useState(null);
+  const closeBtnRef = useRef(null);
+
+  useEffect(() => {
+    const prevFocused = document.activeElement;
+    closeBtnRef.current?.focus();
+    return () => {
+      if (prevFocused && typeof prevFocused.focus === 'function' && document.contains(prevFocused)) {
+        prevFocused.focus();
+      }
+    };
+  }, []);
 
   const showToast = (message, type = 'info') => {
     setToast({ message, type });
   };
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onClose?.();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   // Function to get the correct MIME type from filename
   const getMimeType = () => {
@@ -110,7 +129,7 @@ const FileViewer = ({ fileData, fileName, fileType, onClose, allowDownload = tru
           <div className="bg-[#FAF4E6] rounded-lg p-6 overflow-auto max-h-[600px] border border-[#3c2d14]/12">
             <div className="flex items-center justify-between mb-3 pb-2 border-b border-[#3c2d14]/12">
               <span className="text-[#B4791E] text-sm font-mono">.{ext}</span>
-              <span className="text-[#857358] text-xs">Code File</span>
+              <span className="text-[#6D5C43] text-xs">Code File</span>
             </div>
             <pre className="text-[#2A2018] whitespace-pre-wrap font-mono text-sm">
               {new TextDecoder().decode(fileData)}
@@ -123,7 +142,7 @@ const FileViewer = ({ fileData, fileName, fileType, onClose, allowDownload = tru
           <div className="bg-[#FAF4E6] rounded-lg p-6 overflow-auto max-h-[600px] border border-[#3c2d14]/12">
             <div className="flex items-center justify-between mb-3 pb-2 border-b border-[#3c2d14]/12">
               <span className="text-[#B4791E] text-sm font-mono">.{ext}</span>
-              <span className="text-[#857358] text-xs">Data File</span>
+              <span className="text-[#6D5C43] text-xs">Data File</span>
             </div>
             <pre className="text-[#2A2018] whitespace-pre-wrap font-mono text-sm">
               {new TextDecoder().decode(fileData)}
@@ -137,12 +156,13 @@ const FileViewer = ({ fileData, fileName, fileType, onClose, allowDownload = tru
             <div className="bg-[#F1E8D3] p-3 border-b border-[#3c2d14]/12">
               <span className="text-[#B4791E] text-sm font-mono">{fileName}</span>
             </div>
-            {ext === 'html' || ext === 'htm' ? (
+            {ext === 'html' || ext === 'htm' || ext === 'xhtml' ? (
               <iframe
                 srcDoc={new TextDecoder().decode(fileData)}
                 className="w-full h-[600px] bg-white"
                 title={fileName}
-                sandbox="allow-same-origin"
+                sandbox=""
+                referrerPolicy="no-referrer"
               />
             ) : (
               <div className="p-6 overflow-auto max-h-[600px]">
@@ -208,8 +228,9 @@ const FileViewer = ({ fileData, fileName, fileType, onClose, allowDownload = tru
           <div className="bg-[#FAF4E6] rounded-lg overflow-hidden border border-[#3c2d14]/12">
             <iframe
               src={dataUrl}
-              className="w-full h-[700px] border-0"
+              className="w-full h-[55vh] sm:h-[700px] border-0"
               title={fileName}
+              referrerPolicy="no-referrer"
             />
           </div>
         );
@@ -223,18 +244,18 @@ const FileViewer = ({ fileData, fileName, fileType, onClose, allowDownload = tru
             <h3 className="text-xl font-semibold text-[#2A2018] mb-2">
               Office Document Detected
             </h3>
-            <p className="text-[#857358] mb-4">
+            <p className="text-[#6D5C43] mb-4">
               {fileName} (.{ext})
             </p>
             <div className="bg-blue-500/10 border border-blue-500/20 rounded-lg p-4 mb-6 max-w-md mx-auto">
-              <p className="text-blue-400 text-sm">
+              <p className="text-[#2C4A6E] text-sm">
                 ℹ️ Office documents (Word, Excel, PowerPoint) cannot be previewed directly in the browser for security reasons.
               </p>
             </div>
             {allowDownload && (
               <button
                 onClick={handleDownload}
-                className="px-6 py-3 bg-[#B4791E] hover:bg-[#8F5E16] text-black font-semibold rounded-lg transition-all"
+                className="px-6 py-3 bg-[#8F5E16] hover:bg-[#764C10] text-[#FFFDF6] font-semibold rounded-lg transition-all"
               >
                 Download to Open in Office
               </button>
@@ -249,16 +270,16 @@ const FileViewer = ({ fileData, fileName, fileType, onClose, allowDownload = tru
             <h3 className="text-xl font-semibold text-[#2A2018] mb-2">
               Preview Not Available
             </h3>
-            <p className="text-[#857358] mb-4">
+            <p className="text-[#6D5C43] mb-4">
               This file type (.{ext}) cannot be previewed in the browser.
             </p>
-            <p className="text-[#A2916F] text-sm mb-6">
+            <p className="text-[#6D5C43] text-sm mb-6">
               📝 Supported formats: Images, Videos, Audio, PDF, Office docs, Code files, HTML, and more
             </p>
             {allowDownload && (
               <button
                 onClick={handleDownload}
-                className="px-6 py-3 bg-[#B4791E] hover:bg-[#8F5E16] text-black font-semibold rounded-lg transition-all"
+                className="px-6 py-3 bg-[#8F5E16] hover:bg-[#764C10] text-[#FFFDF6] font-semibold rounded-lg transition-all"
               >
                 Download File Instead
               </button>
@@ -292,66 +313,78 @@ const FileViewer = ({ fileData, fileName, fileType, onClose, allowDownload = tru
           onClose={() => setToast(null)}
         />
       )}
-      <ContentProtection enabled={true} watermarkText="View-Only • BAR-Web">
-        <div className="fixed inset-0 bg-[#2A2018]/40 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="bg-[#FAF4E6] border border-[#3c2d14]/16 rounded-xl w-full max-w-6xl max-h-[90vh] overflow-hidden flex flex-col shadow-2xl">
-            {/* Header */}
-            <div className="flex items-center justify-between p-6 border-b border-[#3c2d14]/12">
-              <div className="flex items-center space-x-3">
-                <Eye className="text-[#B4791E]" size={24} />
-                <div>
-                  <h2 className="text-xl font-bold text-[#2A2018] tracking-tight">File Viewer</h2>
-                  <p className="text-sm text-[#55483A] font-mono">{fileName}</p>
-                </div>
+      <div
+        className="fixed inset-0 bg-[#2A2018]/40 backdrop-blur-sm flex items-center justify-center z-50 p-3 sm:p-4"
+        onClick={onClose}
+      >
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="fileviewer-modal-title"
+          onClick={(e) => e.stopPropagation()}
+          className="bg-[#FAF4E6] border border-[#3c2d14]/16 rounded-xl w-full max-w-6xl max-h-[90vh] overflow-hidden flex flex-col shadow-2xl"
+        >
+          {/* Header */}
+          <div className="flex flex-wrap items-center justify-between gap-3 p-4 sm:p-6 border-b border-[#3c2d14]/12">
+            <div className="flex items-center space-x-3 min-w-0 flex-1">
+              <Eye className="text-[#B4791E] shrink-0" size={24} />
+              <div className="min-w-0">
+                <h2 id="fileviewer-modal-title" className="text-lg sm:text-xl font-bold text-[#2A2018] tracking-tight">File Viewer</h2>
+                <p className="text-xs sm:text-sm text-[#55483A] font-mono truncate">{fileName}</p>
               </div>
-              <div className="flex items-center space-x-3">
-                {allowDownload && (
-                  <button
-                    onClick={handleDownload}
-                    className="px-4 py-2 bg-[#F1E8D3] hover:bg-[#E6D9BC] text-[#2A2018] rounded-lg transition-all flex items-center space-x-2 border border-[#3c2d14]/12"
-                  >
-                    <Download size={18} />
-                    <span>Download</span>
-                  </button>
-                )}
-                {!allowDownload && (
-                  <span className="px-4 py-2 bg-[#B4791E]/10 text-[#B4791E] rounded-lg flex items-center space-x-2 border border-[#B4791E]/25">
-                    <Eye size={18} />
-                    <span>View Only</span>
-                  </span>
-                )}
+            </div>
+            <div className="flex items-center space-x-2 sm:space-x-3 shrink-0">
+              {allowDownload && (
                 <button
-                  onClick={onClose}
-                  className="p-2 hover:bg-[#F1E8D3] rounded-lg transition-all"
+                  onClick={handleDownload}
+                  className="px-3 sm:px-4 py-2 bg-[#F1E8D3] hover:bg-[#E6D9BC] text-[#2A2018] rounded-lg transition-all flex items-center space-x-2 border border-[#3c2d14]/12 text-sm"
                 >
-                  <X className="text-[#55483A] hover:text-[#2A2018]" size={24} />
+                  <Download size={16} />
+                  <span>Download</span>
                 </button>
-              </div>
+              )}
+              {!allowDownload && (
+                <span className="px-3 sm:px-4 py-2 bg-[#B4791E]/10 text-[#B4791E] rounded-lg flex items-center space-x-2 border border-[#B4791E]/25 text-sm">
+                  <Eye size={16} />
+                  <span>View Only</span>
+                </span>
+              )}
+              <button
+                ref={closeBtnRef}
+                type="button"
+                onClick={onClose}
+                aria-label="Close file viewer"
+                className="p-2.5 hover:bg-[#F1E8D3] rounded-lg transition-all min-w-[44px] min-h-[44px] flex items-center justify-center"
+              >
+                <X className="text-[#55483A] hover:text-[#2A2018]" size={22} />
+              </button>
             </div>
+          </div>
 
-            {/* Content */}
-            <div className="flex-1 overflow-auto p-6 bg-[#EDE3CE]">
+          {/* Content */}
+          <div className="flex-1 overflow-auto p-4 sm:p-6 bg-[#EDE3CE]">
+            <ContentProtection enabled={true} watermarkText="View-Only • BAR-Web">
               {renderContent()}
-            </div>
+            </ContentProtection>
+          </div>
 
-            {/* Footer */}
-            <div className="p-4 border-t border-[#3c2d14]/12 bg-[#FAF4E6]">
-              <div className="flex items-center justify-between text-sm">
-                <p className="text-[#857358]">
-                  {allowDownload ? (
-                    <span className="flex items-center gap-2"><div className="w-1.5 h-1.5 rounded-full bg-[#3F7D3A]"></div> Download allowed</span>
-                  ) : (
-                    <span className="flex items-center gap-2"><div className="w-1.5 h-1.5 rounded-full bg-[#B4791E]"></div> View-only mode active</span>
-                  )}
-                </p>
-                <p className="text-[#A2916F] font-mono">
-                  {(fileData.byteLength / 1024).toFixed(2)} KB
-                </p>
-              </div>
+          {/* Footer */}
+          <div className="p-3 sm:p-4 border-t border-[#3c2d14]/12 bg-[#FAF4E6]">
+            <div className="flex items-center justify-between gap-2 text-xs sm:text-sm">
+              <p className="text-[#6D5C43]">
+                {allowDownload ? (
+                  <span className="flex items-center gap-2"><span className="w-1.5 h-1.5 rounded-full bg-[#3F7D3A] inline-block" /> Download allowed</span>
+                ) : (
+                  <span className="flex items-center gap-2"><span className="w-1.5 h-1.5 rounded-full bg-[#B4791E] inline-block" /> View-only mode active</span>
+                )}
+              </p>
+              <p className="text-[#6D5C43] font-mono">
+                {(fileData.byteLength / 1024).toFixed(2)} KB
+              </p>
             </div>
           </div>
         </div>
-      </ContentProtection>
+      </div>
     </>
   );
 };

@@ -100,4 +100,32 @@ describe('SharePage Security (SEC-002)', () => {
       URL.revokeObjectURL = origRevoke;
     }
   });
+
+  it('allows clicking inside an embedded preview without triggering a duplicate ContentProtection curtain (FIN-001, FIN-003)', async () => {
+    const encoder = new TextEncoder();
+    axios.post.mockResolvedValueOnce({
+      data: encoder.encode('Sensitive plain text').buffer,
+      headers: {
+        'content-type': 'text/plain',
+        'x-bar-filename': 'notes.txt',
+        'x-bar-views-remaining': '1',
+        'x-bar-should-destroy': 'false',
+        'x-bar-view-only': 'true',
+        'x-bar-auto-refresh-seconds': '0',
+      },
+    });
+
+    render(
+      <HelmetProvider>
+        <SharePage token="tok-no-duplicate-blur" />
+      </HelmetProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Access File/i }));
+    await waitFor(() => expect(screen.getByText(/Sensitive plain text/i)).toBeInTheDocument());
+
+    fireEvent(window, new Event('blur'));
+    fireEvent(document, new Event('mouseleave'));
+    expect(screen.queryByText(/Protected Content Hidden/i)).toBeNull();
+  });
 });
