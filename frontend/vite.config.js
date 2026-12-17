@@ -29,7 +29,16 @@ const proxyConfig = {
   },
 
   // ── Client-side / download-mode decrypt ──────────────────────────────
-  '/decrypt': { target: backendUrl, changeOrigin: true },
+  // GET /decrypt serves the React Router SPA page; POST /decrypt/:token hits FastAPI.
+  '/decrypt': {
+    target: backendUrl,
+    changeOrigin: true,
+    bypass(req) {
+      if (req.method !== 'POST' && req.method !== 'OPTIONS') {
+        return '/index.html';
+      }
+    }
+  },
   '/decrypt-upload': { target: backendUrl, changeOrigin: true },
 
   // ── 2FA / OTP flow ────────────────────────────────────────────────────
