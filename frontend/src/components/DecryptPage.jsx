@@ -1,6 +1,6 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import axios from '../config/axios';
-import { Lock, Unlock, AlertCircle, Upload } from 'lucide-react';
+import { Lock, Unlock, AlertCircle, Upload, Eye, EyeOff } from 'lucide-react';
 import FileViewer from './FileViewer';
 import Toast from './Toast';
 
@@ -15,8 +15,8 @@ const T = {
   /* Text */
   textPrimary:   '#2A2018',
   textSecondary: '#55483A',
-  textTertiary:  '#857358',
-  textDim:       '#857358',
+  textTertiary:  '#6D5C43',
+  textDim:       '#736249',
 
   /* Surfaces */
   surface0: '#FAF4E6',
@@ -50,6 +50,7 @@ const T = {
 const DecryptPage = ({ onBack }) => {
   const [barFile, setBarFile]           = useState(null);
   const [password, setPassword]         = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [metadata, setMetadata]         = useState(null);
   const [isDecrypting, setIsDecrypting] = useState(false);
   const [error, setError]               = useState(null);
@@ -171,10 +172,9 @@ const DecryptPage = ({ onBack }) => {
   };
 
   /* ── File selection & metadata read ── */
-  const handleFileSelect = async (e) => {
-    const file = e.target.files[0];
+  const loadBarFile = async (file) => {
     if (!file) return;
-    if (!file.name.endsWith('.bar')) { setError('Please select a .bar file'); return; }
+    if (!file.name.toLowerCase().endsWith('.bar')) { setError('Please select a .bar file'); return; }
 
     setBarFile(file); setError(null); setMetadata(null); setPreviewUrl(null);
 
@@ -185,9 +185,25 @@ const DecryptPage = ({ onBack }) => {
         if (meta.filename) generateFileTypePreview(meta.filename);
       }
     } catch (err) {
-      console.error('Could not read metadata:', err);
+      console.error('Could not parse .bar file metadata header.');
     }
   };
+
+  const handleFileSelect = (e) => {
+    loadBarFile(e.target.files?.[0]);
+  };
+
+  const loadBarFileRef = useRef(loadBarFile);
+  loadBarFileRef.current = loadBarFile;
+
+  useEffect(() => {
+    const onExternalDrop = (e) => {
+      const file = e.detail;
+      if (file) loadBarFileRef.current(file);
+    };
+    window.addEventListener('bar:external-file-drop', onExternalDrop);
+    return () => window.removeEventListener('bar:external-file-drop', onExternalDrop);
+  }, []);
 
   /* ── File type emoji preview ── */
   const generateFileTypePreview = (filename) => {
@@ -247,7 +263,7 @@ const DecryptPage = ({ onBack }) => {
       }
 
     } catch (err) {
-      console.error('Decryption error:', err);
+      console.error('Decryption request failed:', err?.response?.status || err?.message || 'Unknown error');
       let errorMsg = 'Failed to decrypt';
       if (err.response) {
         let detail = null;
@@ -278,7 +294,8 @@ const DecryptPage = ({ onBack }) => {
   };
 
   /* ── Decrypt button enabled state ── */
-  const canDecrypt = barFile && !isDecrypting && (!metadata?.password_protected || password);
+  const requiresPassword = Boolean(metadata?.password_protected);
+  const canDecrypt = Boolean(barFile) && !isDecrypting && (!requiresPassword || Boolean(password));
 
   return (
     <>
@@ -377,7 +394,7 @@ const DecryptPage = ({ onBack }) => {
               }}
             >
               <AlertCircle size={18} style={{ color: T.red, flexShrink: 0, marginTop: '0.05rem' }} />
-              <p style={{ fontSize: '0.875rem', color: '#8A2B22', lineHeight: 1.6, margin: 0 }}>
+              <p style={{ fontSize: '0.875rem', color: '#8A2B22', lineHeight: 1.6, margin: 0, wordBreak: 'break-word', minWidth: 0 }}>
                 {error}
               </p>
             </div>
@@ -393,7 +410,13 @@ const DecryptPage = ({ onBack }) => {
               style={{ display: 'none' }}
             />
             <button
+              type="button"
               onClick={() => fileInputRef.current?.click()}
+              onDragOver={e => e.preventDefault()}
+              onDrop={e => {
+                e.preventDefault();
+                loadBarFile(e.dataTransfer?.files?.[0]);
+              }}
               style={{
                 width: '100%',
                 /* p-6 sm:p-8 → fluid: 24px on 320px → 32px on 800px+ */
@@ -559,26 +582,55 @@ const DecryptPage = ({ onBack }) => {
           )}
 
           {/* ── Password input ── */}
-          {metadata?.password_protected && (
+          {barFile && (!metadata || metadata.password_protected) && (
             <div style={{ marginBottom: '1.25rem' }}>
               <label
+                htmlFor="decrypt-password-input"
                 style={{
                   display: 'block', fontSize: '0.875rem',
                   color: T.textSecondary, fontWeight: 500, marginBottom: '0.5rem',
                 }}
               >
-                Password Required
+                {metadata?.password_protected ? 'Password Required' : 'Password (if protected)'}
               </label>
-              <input
-                type="password"
-                value={password}
-                onChange={e => setPassword(e.target.value)}
-                onKeyDown={e => e.key === 'Enter' && canDecrypt && handleDecrypt()}
-                placeholder="Enter decryption password"
-                className="input-field"
-                style={{ width: '100%' }}
-                aria-label="Decryption password"
-              />
+              <div style={{ position: 'relative' }}>
+                <input
+                  id="decrypt-password-input"
+                  type={showPassword ? 'text' : 'password'}
+                  value={password}
+                  onChange={e => setPassword(e.target.value)}
+                  onKeyDown={e => e.key === 'Enter' && canDecrypt && handleDecrypt()}
+                  placeholder={metadata?.password_protected ? 'Enter decryption password' : 'Leave blank if container is unencrypted'}
+                  className="input-field"
+                  style={{ width: '100%', paddingRight: '2.75rem' }}
+                  aria-label="Decryption password"
+                  autoComplete="current-password"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(v => !v)}
+                  aria-label="Toggle visibility"
+                  aria-pressed={showPassword}
+                  style={{
+                    position: 'absolute',
+                    right: '0.25rem',
+                    top: '50%',
+                    transform: 'translateY(-50%)',
+                    width: 36,
+                    height: 36,
+                    borderRadius: '0.375rem',
+                    border: 'none',
+                    background: 'transparent',
+                    color: T.textTertiary,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </div>
             </div>
           )}
 
@@ -623,8 +675,8 @@ const DecryptPage = ({ onBack }) => {
                 borderRadius: '0.625rem', textAlign: 'center',
               }}
             >
-              <p style={{ fontSize: '0.875rem', color: T.textSecondary }}>
-                Select a .bar file to view details
+              <p style={{ fontSize: '0.875rem', color: T.textSecondary, lineHeight: 1.5 }}>
+                Ready to decrypt. Local metadata preview wasn&apos;t found — enter a password above if the container is protected.
               </p>
             </div>
           )}
@@ -637,7 +689,7 @@ const DecryptPage = ({ onBack }) => {
                 borderRadius: '0.625rem', textAlign: 'center',
               }}
             >
-              <p style={{ fontSize: '0.875rem', color: 'rgba(180,121,30,0.85)' }}>
+              <p style={{ fontSize: '0.875rem', color: '#8F5E16' }}>
                 <strong>Note:</strong> Uploaded .bar files are decrypted statelessly without enforcing server view limits.
               </p>
             </div>
@@ -663,10 +715,10 @@ const DecryptPage = ({ onBack }) => {
 /* ── Helper: metadata key/value row ── */
 function MetaRow({ label, value }) {
   return (
-    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem' }}>
+    <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '0.375rem 1rem' }}>
       <span
         style={{
-          fontSize: '0.8125rem', color: '#857358',
+          fontSize: '0.8125rem', color: '#6D5C43',
           flexShrink: 0,
         }}
       >

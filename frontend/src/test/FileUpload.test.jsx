@@ -171,4 +171,19 @@ describe('FileUpload Component', () => {
       fetchSpy.mockRestore();
     }
   });
+
+  it('activates hidden file input via Enter/Space on drop zone for keyboard accessibility (AUD-008)', () => {
+    render(<FileUpload onFileSelect={vi.fn()} uploadedFile={null} />);
+
+    const dropButton = screen.getByRole('button', { name: /Upload file/i });
+    expect(dropButton).toHaveAttribute('tabindex', '0');
+
+    const input = document.querySelector('input[type="file"]');
+    const clickSpy = vi.spyOn(input, 'click').mockImplementation(() => {});
+
+    fireEvent.keyDown(dropButton, { key: 'Enter' });
+    fireEvent.keyDown(dropButton, { key: ' ' });
+    expect(clickSpy).toHaveBeenCalledTimes(2);
+    clickSpy.mockRestore();
+  });
 });

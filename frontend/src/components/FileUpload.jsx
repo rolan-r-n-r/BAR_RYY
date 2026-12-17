@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Upload, File, X, FileText, Image, Film, Music, Archive, Lock, AlertCircle } from 'lucide-react';
 import { validateFile } from '../utils/fileValidation';
 
@@ -52,6 +52,7 @@ const FileUpload = ({ onFileSelect, uploadedFile, onRemove, filePreview, onError
   const [isDragging, setIsDragging] = useState(false);
   const [localPreview, setLocalPreview] = useState(null);
   const [validationError, setValidationError] = useState(null);
+  const [isValidating, setIsValidating] = useState(false);
   const inputRef = useRef(null);
 
   const handleDragOver  = e => { e.preventDefault(); setIsDragging(true); };
@@ -60,27 +61,32 @@ const FileUpload = ({ onFileSelect, uploadedFile, onRemove, filePreview, onError
   const processFile = async (file) => {
     if (!file) return;
     setValidationError(null);
+    setIsValidating(true);
 
-    // Validate file extension, MIME type, and initial magic bytes (4–8 bytes) before encryption
-    const validation = await validateFile(file);
-    if (!validation.isValid) {
-      setValidationError(validation.error);
-      onError?.(validation.error);
-      if (inputRef.current) inputRef.current.value = '';
-      return;
-    }
+    try {
+      // Validate file extension, MIME type, and initial magic bytes (4–8 bytes) before encryption
+      const validation = await validateFile(file);
+      if (!validation.isValid) {
+        setValidationError(validation.error);
+        onError?.(validation.error);
+        if (inputRef.current) inputRef.current.value = '';
+        return;
+      }
 
-    const isImage = (file.type && file.type.startsWith('image/')) ||
-                    /\.(jpe?g|png|gif|webp|bmp|svg)$/i.test(file.name || '');
-    if (isImage) {
-      const reader = new FileReader();
-      reader.onload = e => setLocalPreview(e.target.result);
-      reader.onerror = () => setLocalPreview(null);
-      reader.readAsDataURL(file);
-    } else {
-      setLocalPreview(null);
+      const isImage = (file.type && file.type.startsWith('image/')) ||
+                      /\.(jpe?g|png|gif|webp|bmp|svg)$/i.test(file.name || '');
+      if (isImage) {
+        const reader = new FileReader();
+        reader.onload = e => setLocalPreview(e.target.result);
+        reader.onerror = () => setLocalPreview(null);
+        reader.readAsDataURL(file);
+      } else {
+        setLocalPreview(null);
+      }
+      onFileSelect(file);
+    } finally {
+      setIsValidating(false);
     }
-    onFileSelect(file);
   };
 
   const handleDrop = e => {
@@ -89,6 +95,19 @@ const FileUpload = ({ onFileSelect, uploadedFile, onRemove, filePreview, onError
     const file = e.dataTransfer.files[0];
     if (file) processFile(file);
   };
+
+  const processFileRef = useRef(processFile);
+  processFileRef.current = processFile;
+
+  useEffect(() => {
+    const onExternalDrop = (e) => {
+      if (uploadedFile) return;
+      const file = e.detail;
+      if (file) processFileRef.current(file);
+    };
+    window.addEventListener('bar:external-file-drop', onExternalDrop);
+    return () => window.removeEventListener('bar:external-file-drop', onExternalDrop);
+  }, [uploadedFile]);
 
   const handleInput = e => {
     const file = e.target.files[0];
@@ -104,10 +123,19 @@ const FileUpload = ({ onFileSelect, uploadedFile, onRemove, filePreview, onError
     return (
       <div
         key="drop-zone"
+        role="button"
+        tabIndex={0}
+        aria-label="Upload file — drop a file here or press Enter to browse"
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
         onClick={() => inputRef.current?.click()}
+        onKeyDown={e => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            inputRef.current?.click();
+          }
+        }}
         className={`upload-zone ${isDragging ? 'dragging' : ''}`}
         style={{
           padding: '2.5rem 1.5rem',
@@ -142,7 +170,7 @@ const FileUpload = ({ onFileSelect, uploadedFile, onRemove, filePreview, onError
           <Upload
             size={16}
             style={{
-              color: isDragging ? '#B4791E' : '#857358',
+              color: isDragging ? '#B4791E' : '#6D5C43',
               transition: 'color 0.2s ease',
             }}
           />
@@ -151,15 +179,15 @@ const FileUpload = ({ onFileSelect, uploadedFile, onRemove, filePreview, onError
         <p
           style={{
             fontSize: '0.9375rem', fontWeight: 600, letterSpacing: '-0.02em',
-            color: isDragging ? '#B4791E' : '#857358',
+            color: isDragging || isValidating ? '#B4791E' : '#55483A',
             marginBottom: '0.3rem', transition: 'color 0.2s ease',
           }}
         >
-          {isDragging ? 'Release to encrypt' : 'Drop file or click to browse'}
+          {isValidating ? 'Verifying file signature…' : isDragging ? 'Release to encrypt' : 'Drop file or click to browse'}
         </p>
         <p
           style={{
-            fontSize: '0.8125rem', color: '#A2916F',
+            fontSize: '0.8125rem', color: '#6D5C43',
             marginBottom: validationError ? '1rem' : '1.5rem', letterSpacing: '-0.01em',
           }}
         >
@@ -198,10 +226,10 @@ const FileUpload = ({ onFileSelect, uploadedFile, onRemove, filePreview, onError
               key={t}
               style={{
                 padding: '0.1875rem 0.5625rem', borderRadius: '999px',
-                background: `${c}09`, border: `1px solid ${c}16`,
+                background: `${c}14`, border: `1px solid ${c}44`,
                 fontSize: '0.625rem', fontWeight: 600,
                 letterSpacing: '0.07em', textTransform: 'uppercase',
-                color: `${c}88`,
+                color: '#55483A',
               }}
             >
               {t}
@@ -249,17 +277,19 @@ const FileUpload = ({ onFileSelect, uploadedFile, onRemove, filePreview, onError
           >
             {uploadedFile.name}
           </p>
-          <p style={{ fontSize: '0.6875rem', color: '#857358', fontFamily: "'JetBrains Mono', monospace" }}>
+          <p style={{ fontSize: '0.6875rem', color: '#6D5C43', fontFamily: "'JetBrains Mono', monospace" }}>
             {label} · {fmtSize(uploadedFile.size)}
           </p>
         </div>
 
         {/* Remove */}
         <button
+          type="button"
           onClick={() => { onRemove(); setLocalPreview(null); setValidationError(null); if (inputRef.current) inputRef.current.value = ''; }}
           title="Remove file"
+          aria-label="Remove uploaded file"
           className="btn-icon"
-          style={{ width: 28, height: 28 }}
+          style={{ width: 36, height: 36 }}
           onMouseOver={e => {
             e.currentTarget.style.background = 'rgba(179,58,46,0.08)';
             e.currentTarget.style.borderColor = 'rgba(179,58,46,0.2)';
@@ -285,7 +315,7 @@ const FileUpload = ({ onFileSelect, uploadedFile, onRemove, filePreview, onError
         }}
       >
         <Lock size={10} style={{ color: '#B4791E', flexShrink: 0 }} />
-        <span style={{ fontSize: '0.6875rem', color: '#857358', fontWeight: 500, letterSpacing: '-0.01em' }}>
+        <span style={{ fontSize: '0.6875rem', color: '#6D5C43', fontWeight: 500, letterSpacing: '-0.01em' }}>
           Ready to seal — configure rules and encrypt
         </span>
       </div>

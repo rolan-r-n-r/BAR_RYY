@@ -57,4 +57,23 @@ describe('DecryptPage Component', () => {
     expect(modeValue.style.color).toBe('rgb(42, 32, 24)');
     expect(screen.getByText(/decrypted statelessly without enforcing server view limits/i)).toBeInTheDocument();
   });
+
+  it('accepts uppercase .BAR filenames and renders password input when local metadata is unavailable (AUD-009, AUD-014)', async () => {
+    render(<DecryptPage onBack={vi.fn()} />);
+
+    const unparseableFile = new File(['opaque-bytes'], 'REPORT.BAR', { type: 'application/octet-stream' });
+    if (!unparseableFile.text) {
+      unparseableFile.text = async () => 'opaque-bytes';
+    }
+
+    const input = document.querySelector('input[type="file"]');
+    fireEvent.change(input, { target: { files: [unparseableFile] } });
+
+    await waitFor(() => {
+      expect(screen.getByText('REPORT.BAR')).toBeInTheDocument();
+    });
+    expect(screen.getByLabelText('Decryption password')).toBeInTheDocument();
+    expect(screen.getByText(/Ready to decrypt/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Decrypt & Download/i })).not.toBeDisabled();
+  });
 });
