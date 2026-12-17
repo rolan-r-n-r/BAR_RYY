@@ -42,8 +42,8 @@ const T = {
 
   textPrimary:   "#2A2018",
   textSecondary: "#55483A",
-  textTertiary:  "#857358",
-  textDim:       "#A2916F",
+  textTertiary:  "#6D5C43",
+  textDim:       "#736249",
 
   border:       "rgba(60,45,20,0.16)",
   borderHover:  "rgba(60,45,20,0.30)",
@@ -130,16 +130,15 @@ const SEOContent = () => {
             files that self-destruct after viewing, or open a <strong style={{ color: "#1A140D", fontWeight: 700 }}>Burn Chat</strong> session
             whose messages are permanently erased the moment its countdown expires. Whether you
             need to transmit confidential business documents or hold a sensitive conversation with
-            no stored record, BAR applies AES-256 encryption for files and true zero-knowledge end-to-end
+            no stored record, BAR applies Fernet AES encryption with HMAC-SHA256 verification for files and true end-to-end
             AES-GCM-256 with ECDH P-256 key exchange for chat.
           </p>
           <p style={{ fontSize: "1rem", fontWeight: 500, color: "#1A140D", lineHeight: 1.85, marginBottom: 0 }}>
             Unlike conventional file transfer or messaging services, BAR is purpose-built for{" "}
             <strong style={{ color: "#1A140D", fontWeight: 700 }}>temporary, self-destructing data</strong>. Configure view limits, add password
-            protection with PBKDF2 key derivation (600,000 iterations), and set time-based expiry for files. Or spin up
+            protection with PBKDF2-HMAC-SHA256 key derivation (600,000 iterations), and set time-based expiry for files. Or spin up
             a Burn Chat room whose entire history — messages, keys, participants — is wiped clean
-            the instant the timer reaches zero. No accounts required. No logs kept. Nothing
-            recoverable after destruction.
+            the instant the timer reaches zero. No accounts required. Burn Chat messages leave zero logs, and encrypted file access records are wiped automatically upon container destruction.
           </p>
         </div>
       </section>
@@ -519,9 +518,9 @@ const FEATURES = [
     accentColor: "#B4791E",
     accentDim:   "rgba(180,121,30,0.10)",
     accentBorder:"rgba(180,121,30,0.28)",
-    title: "AES-256 Encryption & Ephemeral Destruction",
+    title: "Fernet AES Encryption & Ephemeral Destruction",
     description:
-      "Files are secured with AES-256 encryption and PBKDF2 (600,000 iterations, SHA-256) with auto-destruction upon view limit or timer expiry. Burn Chat features 100% zero-knowledge E2EE.",
+      "Files are secured with Fernet AES encryption, HMAC-SHA256 verification, and PBKDF2-HMAC-SHA256 (600,000 iterations) with auto-destruction upon view limit or timer expiry. Burn Chat features zero-knowledge E2EE.",
   },
   {
     icon: Eye,
@@ -548,7 +547,7 @@ const FEATURES = [
     accentBorder:"rgba(44,74,110,0.28)",
     title: "Password Protection",
     description:
-      "Passwords never leave your device — they derive an AES-256 key locally via PBKDF2. Optionally pair with email OTP so only pre-authorised addresses can open the file.",
+      "Passwords derive a dedicated encryption key via PBKDF2-HMAC-SHA256 (600,000 iterations) to wrap your container — never stored in plaintext. Optionally pair with email OTP so only pre-authorised addresses can open the file.",
   },
   {
     icon: ShieldOff,
@@ -630,12 +629,12 @@ const FILE_STEPS = [
   {
     title: "Upload & Configure",
     body:
-      "Select your file (up to 100 MB) and choose security settings: storage mode (server-side shareable link or downloadable .BAR), optional password, view limit, and expiry duration.",
+      "Select your file (up to 50 MB) and choose security settings: storage mode (server-side shareable link or downloadable .BAR), optional password, view limit, and expiry duration.",
   },
   {
     title: "Encrypt & Seal",
     body:
-      "BAR encrypts your file with AES-256 and applies HMAC-SHA256 tamper detection in your browser. Only the encrypted ciphertext reaches the server — plaintext never leaves your device.",
+      "Your file is transferred over TLS/HTTPS, sealed with Fernet AES encryption, HMAC-SHA256 tamper protection, and PBKDF2-HMAC-SHA256 (600,000 iterations), and any plaintext staging copy is immediately deleted.",
   },
   {
     title: "Share Securely",
@@ -687,11 +686,11 @@ const FAQS = [
   },
   {
     q: "How secure is BAR's encryption?",
-    a: "File sealing uses AES-256 with keys derived via PBKDF2 (SHA-256, 100,000 iterations) and HMAC-SHA256 for tamper detection — all computed client-side. Burn Chat uses ECDH P-256 for key exchange and AES-GCM-256 for message encryption, also computed in the browser. In both cases the server only ever stores or relays ciphertext. Without the correct password or session key, decryption is computationally infeasible.",
+    a: "File sealing uses Fernet AES encryption with keys derived via PBKDF2-HMAC-SHA256 (600,000 iterations) and HMAC-SHA256 tamper detection over TLS, immediately deleting temporary plaintext staging files. Burn Chat uses ECDH P-256 for key exchange and AES-GCM-256 for true end-to-end encryption directly inside participants' browsers.",
   },
   {
     q: "Does BAR log anything?",
-    a: "BAR operates under a zero-log policy. No IP addresses, access timestamps, or user identities are retained after a request completes. File metadata and encrypted payloads are stored only for the configured expiry window and deleted on destruction. Burn Chat sessions are fully in-memory and leave no database trace after the session ends.",
+    a: "Burn Chat is strictly in-memory with zero persistent message logs — once a session expires, nothing remains. Server-side shared files record temporary access analytics (IP, timestamp, device type, and region) only while the container is active so you can monitor access, and all logs and ciphertext are purged upon destruction or expiry.",
   },
   {
     q: "Can I recover a file after it self-destructs?",
@@ -699,7 +698,7 @@ const FAQS = [
   },
   {
     q: "Is BAR free to use?",
-    a: "Yes. BAR is completely free — file sealing, Burn Chat, AES-256 encryption, password protection, view limits, time-based expiry, and email OTP are all included at no cost. There are no accounts, no premium tiers, and no feature walls.",
+    a: "Yes. BAR is completely free — file sealing, Burn Chat, Fernet AES file encryption, E2E encrypted chat, password protection, view limits, time-based expiry, and email OTP are all included at no cost. There are no accounts, no premium tiers, and no feature walls.",
   },
   {
     q: "What is the difference between client-side and server-side storage?",

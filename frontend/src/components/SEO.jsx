@@ -28,7 +28,7 @@ const DEFAULT_SITE_URL = "https://bar-rnr.vercel.app";
  */
 const SEO = ({
   title       = "BAR by Rolan — Burn After Reading | Self-Destructing Files & Encrypted Chat",
-  description = "BAR by Rolan (Burn After Reading) — Send files that self-destruct after viewing, or start an ephemeral Burn Chat that permanently erases itself when the timer expires. Military-grade AES-256 encryption, E2E encrypted messaging with ECDH key exchange, password protection, and zero-knowledge security.",
+  description = "BAR by Rolan (Burn After Reading) — Send files that self-destruct after viewing, or start an ephemeral Burn Chat that permanently erases itself when the timer expires. Authenticated Fernet AES file encryption, E2E encrypted messaging with ECDH key exchange, password protection, and automatic screen privacy.",
   keywords    = "BAR by Rolan, BAR Rolan, burn after reading, BAR rnr, Rolan BAR, self-destruct files, secure file sharing, encrypted file sharing, AES-256 encryption, zero-knowledge encryption, password protected files, temporary file sharing, self-destructing messages, burn chat, ephemeral chat, encrypted chat room, e2e encrypted messaging, disappearing messages, ECDH key exchange",
   author      = "Rolan (RNR)",
   authorUrl   = "https://rolan-rnr.netlify.app/",

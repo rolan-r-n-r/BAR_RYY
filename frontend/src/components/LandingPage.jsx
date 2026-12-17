@@ -41,8 +41,8 @@ const FEATURES = [
   {
     icon:        Shield,
     accentColor: "#3F7D3A",
-    title:       "AES-256 Encryption",
-    description: "Military-grade symmetric encryption. Your data is sealed before it ever leaves your browser — the server only ever holds ciphertext.",
+    title:       "Fernet AES Encryption",
+    description: "Fernet AES encryption paired with PBKDF2-HMAC-SHA256 (600,000 iterations) and HMAC-SHA256 integrity verification. Files rest strictly as ciphertext.",
   },
   {
     icon:        Zap,
@@ -53,8 +53,8 @@ const FEATURES = [
   {
     icon:        Lock,
     accentColor: "#8F5E16",
-    title:       "Zero Knowledge",
-    description: "We never see your data. The decryption key lives only with the recipient — we cannot access or recover it.",
+    title:       "Zero Recovery",
+    description: "Decryption keys and passwords are never stored in plaintext — and Burn Chat messages stay end-to-end encrypted inside your browser.",
   },
   {
     icon:        Clock,
@@ -99,7 +99,7 @@ const BURN_CHAT_FEATURES = [
 ];
 
 const TRUST_ITEMS = [
-  { label: "AES-256 Encrypted",  dot: true  },
+  { label: "Fernet AES Encrypted", dot: true  },
   { label: "Zero Server Logs",   dot: true  },
   { label: "Self-Destructing",   dot: true  },
   { label: "Open Source",        dot: false },
@@ -114,8 +114,8 @@ const T = {
   /* text — ink on cream */
   textPrimary:   "#2A2018",
   textSecondary: "#55483A",
-  textTertiary:  "#857358",
-  textDim:       "#A2916F",
+  textTertiary:  "#6D5C43",
+  textDim:       "#736249",
   textMuted:     "#C3B48F",
 
   /* gold — wax-seal amber */
@@ -254,11 +254,14 @@ function Navbar({ onLaunch }) {
           transform: translateY(1px) scale(0.985);
           box-shadow: 0 1px 6px rgba(180,121,30,0.22), 0 0 0 1.5px rgba(60,40,10,0.35) inset;
         }
-        /* Hide "Launch App" label below 480px — icon alone is clear enough
-           at that breakpoint and prevents label overflow on tiny phones     */
-        .lp-nav-launch-label { display: none; }
-        @media (min-width: 480px) {
-          .lp-nav-launch-label { display: inline; }
+        /* Label text — shown on all viewports; compact spacing <480px so
+           mobile CTA remains clearly labeled without overflow */
+        .lp-nav-launch-label { display: inline; }
+        @media (max-width: 479px) {
+          .lp-nav-link { padding: 0.25rem 0.4rem; }
+          .lp-nav-divider { margin: 0 0.25rem; }
+          .lp-nav-launch { padding: 0.375rem 0.6875rem; font-size: 0.9375rem; }
+          .lp-nav-brand-text { font-size: 1.25rem !important; }
         }
       `}</style>
 
@@ -288,6 +291,7 @@ function Navbar({ onLaunch }) {
               <PackageOpen size={15} style={{ color: T.gold }} />
             </div>
             <span
+              className="lp-nav-brand-text"
               style={{
                 fontFamily: T.hand,
                 fontSize: "1.5rem", fontWeight: 700, letterSpacing: "0.01em",
