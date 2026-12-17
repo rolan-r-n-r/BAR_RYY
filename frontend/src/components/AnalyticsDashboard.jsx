@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import axios from '../config/axios';
 import { BarChart3, Globe, Smartphone, Clock, Eye, MapPin, RefreshCw, X } from 'lucide-react';
 
@@ -6,6 +6,7 @@ const AnalyticsDashboard = ({ token, analyticsKey, onClose }) => {
   const [analytics, setAnalytics] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const closeBtnRef = useRef(null);
 
   const fetchAnalytics = useCallback(async () => {
     try {
@@ -31,9 +32,32 @@ const AnalyticsDashboard = ({ token, analyticsKey, onClose }) => {
     fetchAnalytics();
   }, [fetchAnalytics]);
 
+  useEffect(() => {
+    const prevFocused = document.activeElement;
+    return () => {
+      if (prevFocused && typeof prevFocused.focus === 'function' && document.contains(prevFocused)) {
+        prevFocused.focus();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!loading && !error && analytics) {
+      closeBtnRef.current?.focus();
+    }
+  }, [loading, error, analytics]);
+
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onClose?.();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
   if (loading) {
     return (
-      <div className="fixed inset-0 bg-[#2A2018]/40 backdrop-blur-sm flex items-center justify-center z-50">
+      <div role="dialog" aria-modal="true" aria-label="Loading analytics" className="fixed inset-0 bg-[#2A2018]/40 backdrop-blur-sm flex items-center justify-center z-50">
         <div className="flex flex-col items-center gap-4">
           <div className="w-8 h-8 border-2 border-[#B4791E] border-t-transparent rounded-full animate-spin"></div>
           <div className="text-[#55483A] text-sm">Loading insights...</div>
@@ -44,11 +68,12 @@ const AnalyticsDashboard = ({ token, analyticsKey, onClose }) => {
 
   if (error) {
     return (
-      <div className="fixed inset-0 bg-[#2A2018]/40 backdrop-blur-sm flex items-center justify-center z-50 p-6">
+      <div role="dialog" aria-modal="true" aria-label="Analytics unavailable" className="fixed inset-0 bg-[#2A2018]/40 backdrop-blur-sm flex items-center justify-center z-50 p-6">
         <div className="bg-[#FAF4E6] border border-red-500/20 rounded-2xl p-8 max-w-md w-full shadow-2xl">
           <h3 className="text-lg font-bold text-[#B33A2E] mb-2">Unavailable</h3>
           <p className="text-[#55483A] text-sm mb-6">{error}</p>
           <button
+            type="button"
             onClick={onClose}
             className="w-full px-4 py-3 bg-[#F1E8D3] hover:bg-[#E6D9BC] text-[#2A2018] font-medium rounded-xl transition-all text-sm"
           >
@@ -64,33 +89,47 @@ const AnalyticsDashboard = ({ token, analyticsKey, onClose }) => {
   const { file, access_logs, total_accesses, unique_ips, countries, device_types } = analytics;
 
   return (
-    <div className="fixed inset-0 bg-[#2A2018]/40 backdrop-blur-md flex items-center justify-center z-50 p-4 sm:p-6 overflow-y-auto">
-      <div className="bg-[#FAF4E6] border border-[#3c2d14]/12 rounded-2xl w-full max-w-5xl my-4 shadow-2xl flex flex-col max-h-[90vh]">
+    <div
+      className="fixed inset-0 bg-[#2A2018]/40 backdrop-blur-md flex items-center justify-center z-50 p-4 sm:p-6 overflow-y-auto"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="analytics-modal-title"
+        onClick={(e) => e.stopPropagation()}
+        className="bg-[#FAF4E6] border border-[#3c2d14]/12 rounded-2xl w-full max-w-5xl my-4 shadow-2xl flex flex-col max-h-[90vh]"
+      >
         {/* Header */}
-        <div className="flex items-center justify-between p-6 border-b border-[#3c2d14]/12 shrink-0">
+        <div className="flex items-center justify-between p-4 sm:p-6 border-b border-[#3c2d14]/12 shrink-0 gap-2">
           <div className="flex items-center space-x-3">
             <div className="p-2 bg-[#B4791E]/10 rounded-lg">
               <BarChart3 className="text-[#B4791E]" size={24} />
             </div>
             <div>
-              <h2 className="text-lg font-bold text-[#2A2018] tracking-tight">Analytics</h2>
-              <p className="text-xs text-[#857358] font-mono truncate max-w-[200px] sm:max-w-md">
+              <h2 id="analytics-modal-title" className="text-lg font-bold text-[#2A2018] tracking-tight">Analytics</h2>
+              <p className="text-xs text-[#6D5C43] font-mono truncate max-w-[200px] sm:max-w-md">
                 {file.filename}
               </p>
             </div>
           </div>
           <div className="flex items-center space-x-2">
             <button
+              type="button"
               onClick={fetchAnalytics}
               disabled={loading}
-              className="p-2.5 text-[#55483A] hover:text-[#2A2018] hover:bg-[#3c2d14]/6 rounded-lg transition-all"
+              aria-label="Refresh analytics"
+              className="p-2.5 min-w-[44px] min-h-[44px] flex items-center justify-center text-[#55483A] hover:text-[#2A2018] hover:bg-[#3c2d14]/6 rounded-lg transition-all"
               title="Refresh"
             >
               <RefreshCw size={18} className={loading ? 'animate-spin' : ''} />
             </button>
             <button
+              ref={closeBtnRef}
+              type="button"
               onClick={onClose}
-              className="p-2.5 text-[#55483A] hover:text-[#2A2018] hover:bg-[#3c2d14]/6 rounded-lg transition-all"
+              aria-label="Close analytics dashboard"
+              className="p-2.5 min-w-[44px] min-h-[44px] flex items-center justify-center text-[#55483A] hover:text-[#2A2018] hover:bg-[#3c2d14]/6 rounded-lg transition-all"
               title="Close"
             >
               <X size={20} />
@@ -98,39 +137,39 @@ const AnalyticsDashboard = ({ token, analyticsKey, onClose }) => {
           </div>
         </div>
 
-        <div className="overflow-y-auto p-6 space-y-6">
+        <div className="overflow-y-auto p-4 sm:p-6 space-y-6">
           {/* Stats Overview */}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-            <div className="bg-[#F1E8D3] rounded-xl p-5 border border-[#3c2d14]/12">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
+            <div className="bg-[#F1E8D3] rounded-xl p-3.5 sm:p-5 border border-[#3c2d14]/12">
               <div className="flex items-center space-x-2 mb-2 text-[#55483A]">
                 <Eye size={16} />
                 <span className="text-xs font-medium uppercase tracking-wider">Total Views</span>
               </div>
               <p className="text-3xl font-bold text-[#2A2018] tracking-tight">{total_accesses}</p>
-              <p className="text-xs text-[#857358] mt-1">
+              <p className="text-xs text-[#6D5C43] mt-1">
                 {file.current_views} / {file.max_views} limit
               </p>
             </div>
 
-            <div className="bg-[#F1E8D3] rounded-xl p-5 border border-[#3c2d14]/12">
+            <div className="bg-[#F1E8D3] rounded-xl p-3.5 sm:p-5 border border-[#3c2d14]/12">
               <div className="flex items-center space-x-2 mb-2 text-[#55483A]">
                 <Globe size={16} />
                 <span className="text-xs font-medium uppercase tracking-wider">Unique IPs</span>
               </div>
               <p className="text-3xl font-bold text-[#2A2018] tracking-tight">{unique_ips}</p>
-              <p className="text-xs text-[#857358] mt-1">Different visitors</p>
+              <p className="text-xs text-[#6D5C43] mt-1">Different visitors</p>
             </div>
 
-            <div className="bg-[#F1E8D3] rounded-xl p-5 border border-[#3c2d14]/12">
+            <div className="bg-[#F1E8D3] rounded-xl p-3.5 sm:p-5 border border-[#3c2d14]/12">
               <div className="flex items-center space-x-2 mb-2 text-[#55483A]">
                 <MapPin size={16} />
                 <span className="text-xs font-medium uppercase tracking-wider">Countries</span>
               </div>
               <p className="text-3xl font-bold text-[#2A2018] tracking-tight">{countries.length}</p>
-              <p className="text-xs text-[#857358] mt-1">Global reach</p>
+              <p className="text-xs text-[#6D5C43] mt-1">Global reach</p>
             </div>
 
-            <div className="bg-[#F1E8D3] rounded-xl p-5 border border-[#3c2d14]/12">
+            <div className="bg-[#F1E8D3] rounded-xl p-3.5 sm:p-5 border border-[#3c2d14]/12">
               <div className="flex items-center space-x-2 mb-2 text-[#55483A]">
                 <Smartphone size={16} />
                 <span className="text-xs font-medium uppercase tracking-wider">Devices</span>
@@ -138,7 +177,7 @@ const AnalyticsDashboard = ({ token, analyticsKey, onClose }) => {
               <p className="text-3xl font-bold text-[#2A2018] tracking-tight">
                 {Object.keys(device_types).length}
               </p>
-              <p className="text-xs text-[#857358] mt-1">Platforms</p>
+              <p className="text-xs text-[#6D5C43] mt-1">Platforms</p>
             </div>
           </div>
 
@@ -157,7 +196,7 @@ const AnalyticsDashboard = ({ token, analyticsKey, onClose }) => {
                   </div>
                 ))}
                 {Object.keys(device_types).length === 0 && (
-                  <p className="text-sm text-[#A2916F] italic">No device data yet.</p>
+                  <p className="text-sm text-[#6D5C43] italic">No device data yet.</p>
                 )}
               </div>
             </div>
@@ -178,7 +217,7 @@ const AnalyticsDashboard = ({ token, analyticsKey, onClose }) => {
                   </span>
                 ))}
                 {countries.length === 0 && (
-                  <p className="text-sm text-[#A2916F] italic">No location data yet.</p>
+                  <p className="text-sm text-[#6D5C43] italic">No location data yet.</p>
                 )}
               </div>
             </div>
@@ -190,7 +229,7 @@ const AnalyticsDashboard = ({ token, analyticsKey, onClose }) => {
               <Clock className="mr-2 text-[#B4791E]" size={16} />
               Recent Activity
             </h3>
-            <div className="overflow-hidden rounded-xl border border-[#3c2d14]/12">
+            <div className="overflow-x-auto rounded-xl border border-[#3c2d14]/12">
               <table className="w-full text-sm text-left">
                 <thead className="bg-[#F1E8D3] text-[#55483A] uppercase text-xs">
                   <tr>
@@ -212,12 +251,12 @@ const AnalyticsDashboard = ({ token, analyticsKey, onClose }) => {
                         {log.city && log.country ? `${log.city}, ${log.country}` : log.country || '-'}
                       </td>
                       <td className="p-4 text-[#55483A]">{log.device_type || '-'}</td>
-                      <td className="p-4 text-[#857358] font-mono text-xs text-right opacity-50">{log.ip_address}</td>
+                      <td className="p-4 text-[#6D5C43] font-mono text-xs text-right">{log.ip_address}</td>
                     </tr>
                   ))}
                   {access_logs.length === 0 && (
                     <tr>
-                      <td colSpan={4} className="p-8 text-center text-[#A2916F] italic">
+                      <td colSpan={4} className="p-8 text-center text-[#6D5C43] italic">
                         No activity recorded yet.
                       </td>
                     </tr>
@@ -226,7 +265,7 @@ const AnalyticsDashboard = ({ token, analyticsKey, onClose }) => {
               </table>
             </div>
             {access_logs.length > 10 && (
-              <p className="text-center text-[#857358] text-xs mt-2">
+              <p className="text-center text-[#6D5C43] text-xs mt-2">
                 Showing last 10 of {access_logs.length} events
               </p>
             )}

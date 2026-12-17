@@ -1,6 +1,6 @@
 import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import AnalyticsDashboard from '../components/AnalyticsDashboard';
 import axios from '../config/axios';
 
@@ -38,5 +38,30 @@ describe('AnalyticsDashboard (BUG-004)', () => {
       headers: { 'X-Analytics-Key': 'key-123' },
     });
     expect(screen.queryByText('Counties')).toBeNull();
+    const tableWrapper = document.querySelector('table')?.parentElement;
+    expect(tableWrapper?.className).toContain('overflow-x-auto');
+  });
+
+  it('exposes dialog ARIA semantics, accessible buttons, and closes on Escape (AUD-017, AUD-018)', async () => {
+    const onClose = vi.fn();
+    axios.get.mockResolvedValueOnce({
+      data: {
+        file: { filename: 'audit.pdf', current_views: 1, max_views: 3, view_only: false },
+        access_logs: [],
+        total_accesses: 1,
+        unique_ips: 1,
+        countries: [],
+        device_types: {},
+      },
+    });
+
+    render(<AnalyticsDashboard token="tok-aria" analyticsKey="key-aria" onClose={onClose} />);
+    const dialog = await screen.findByRole('dialog', { name: /^Analytics$/i });
+    expect(dialog).toHaveAttribute('aria-modal', 'true');
+    expect(screen.getByRole('button', { name: /Refresh analytics/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Close analytics dashboard/i })).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
