@@ -105,6 +105,10 @@ class EncryptionService:
                     f.flush()
                     os.fsync(f.fileno())
                 os.replace(tmp_path, bar_path)
+                try:
+                    os.chmod(bar_path, 0o600)
+                except OSError:
+                    pass
             except BaseException:
                 try:
                     os.unlink(tmp_path)

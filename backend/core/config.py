@@ -163,6 +163,11 @@ class Settings(BaseSettings):
 # Global settings instance
 settings = Settings()
 
-# Ensure directories exist
-os.makedirs(settings.upload_dir, exist_ok=True)
-os.makedirs(settings.generated_dir, exist_ok=True)
+# Ensure directories exist with restrictive permissions
+os.makedirs(settings.upload_dir, mode=0o700, exist_ok=True)
+os.makedirs(settings.generated_dir, mode=0o700, exist_ok=True)
+for _priv_dir in (settings.upload_dir, settings.generated_dir):
+    try:
+        os.chmod(_priv_dir, 0o700)
+    except OSError:
+        pass

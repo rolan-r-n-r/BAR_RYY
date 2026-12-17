@@ -47,6 +47,12 @@ def validate_env() -> tuple[bool, List[str]]:
     for var in RECOMMENDED_VARS:
         if not os.getenv(var):
             warnings.append(var)
+
+    if is_production_env() and not os.getenv("SECRET_KEY", "").strip():
+        logger.warning(
+            "SECRET_KEY is not set in production — ephemeral containers may rotate "
+            "short-lived OTP tokens on restart unless SECRET_KEY is configured."
+        )
     
     # Display warnings for recommended vars
     if warnings:
