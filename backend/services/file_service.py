@@ -87,22 +87,58 @@ class FileService:
         temp_filename = f"{file_id}__{safe_filename}"
         temp_path = os.path.join(self.upload_dir, temp_filename)
 
-        # Save file with size limit
+        # Ensure private directory permissions and save file with streaming size limit
+        os.makedirs(self.upload_dir, mode=0o700, exist_ok=True)
+        security.restrict_file_permissions(self.upload_dir, 0o700)
+
         file_size = 0
         chunk_size = 1024 * 1024  # 1MB chunks
+        initial_header = bytearray()
 
-        with open(temp_path, "wb") as buffer:
-            while chunk := await file.read(chunk_size):
-                file_size += len(chunk)
-                if file_size > settings.max_file_size:
-                    # Clean up partial file
-                    buffer.close()
+        try:
+            with open(temp_path, "wb") as buffer:
+                while chunk := await file.read(chunk_size):
+                    file_size += len(chunk)
+                    if file_size > settings.max_file_size:
+                        buffer.close()
+                        os.remove(temp_path)
+                        raise HTTPException(
+                            status_code=413,
+                            detail=f"File too large. Maximum size is {settings.max_file_size // (1024*1024)}MB"
+                        )
+                    if len(initial_header) < 64:
+                        initial_header.extend(chunk[: 64 - len(initial_header)])
+                    await asyncio.to_thread(buffer.write, chunk)
+
+            if validate:
+                sig_ok, sig_err = security.validate_uploaded_file_signature(
+                    safe_filename, bytes(initial_header)
+                )
+                if not sig_ok:
+                    raise HTTPException(status_code=400, detail=sig_err)
+
+                if os.path.splitext(safe_filename)[1].lower() == ".svg":
+                    if file_size > security.MAX_SVG_UPLOAD_BYTES:
+                        raise HTTPException(
+                            status_code=413,
+                            detail=f"SVG file too large. Maximum SVG size is {security.MAX_SVG_UPLOAD_BYTES // (1024 * 1024)}MB",
+                        )
+                    def _read_svg(p: str) -> bytes:
+                        with open(p, "rb") as sf:
+                            return sf.read()
+                    svg_bytes = await asyncio.to_thread(_read_svg, temp_path)
+                    svg_ok, svg_err = security.validate_svg_safety(svg_bytes)
+                    if not svg_ok:
+                        raise HTTPException(status_code=400, detail=svg_err)
+        except Exception:
+            if os.path.exists(temp_path):
+                try:
                     os.remove(temp_path)
-                    raise HTTPException(
-                        status_code=413,
-                        detail=f"File too large. Maximum size is {settings.max_file_size // (1024*1024)}MB"
-                    )
-                await asyncio.to_thread(buffer.write, chunk)
+                except OSError:
+                    pass
+            raise
+
+        security.restrict_file_permissions(temp_path, 0o600)
 
         # Write tamper-resistant sidecar with the authoritative server-generated
         # upload timestamp.  This is used by cleanup_old_uploads() instead of
@@ -129,14 +165,18 @@ class FileService:
             return None
 
         try:
-            if content_type.startswith('image/'):
-                # Image preview
-                img = Image.open(file_path)
-                # Create thumbnail (max 300x300)
+            if content_type.startswith('image/') and content_type != 'image/svg+xml':
+                # Reject image decompression bombs before allocating full pixel buffers
+                with Image.open(file_path) as raw_img:
+                    width, height = raw_img.size
+                    if width * height > 25_000_000:
+                        logger.warning("Skipping thumbnail for oversized image dimensions (%dx%d)", width, height)
+                        return None
+                    img_format = raw_img.format or 'PNG'
+                    img = raw_img.copy()
                 img.thumbnail((300, 300), Image.Resampling.LANCZOS)
-                # Convert to base64
+                # Save into fresh buffer without carrying EXIF metadata
                 buffer_io = BytesIO()
-                img_format = img.format or 'PNG'
                 img.save(buffer_io, format=img_format)
                 preview_data = f"data:image/{img_format.lower()};base64," + base64.b64encode(buffer_io.getvalue()).decode()
                 return preview_data
@@ -189,6 +229,7 @@ class FileService:
             # Atomic replacement on POSIX; non-atomic but functionally
             # correct on Windows (os.replace is still safer than open+write).
             os.replace(tmp_path, sidecar)
+            security.restrict_file_permissions(sidecar, 0o600)
         except OSError:
             logger.exception(
                 "Failed to write upload sidecar for file_id=%s — "

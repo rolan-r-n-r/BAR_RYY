@@ -7,10 +7,12 @@ from datetime import datetime, timedelta, timezone
 from collections import defaultdict
 from typing import Dict
 from urllib.parse import quote, urlparse
+import html
 import json
 import re
 import os
 import time
+import xml.etree.ElementTree as ET
 import base64
 import hmac
 import hashlib
@@ -248,6 +250,200 @@ def validate_file_extension(filename: str) -> bool:
     return ext in ALLOWED_FILE_EXTENSIONS if ext else False
 
 
+_DANGEROUS_SIGNATURES: tuple[tuple[str, bytes], ...] = (
+    ("Windows/DOS Executable (MZ)", b"MZ"),
+    ("Linux ELF Executable", b"\x7fELF"),
+    ("macOS Mach-O Executable (32-bit)", b"\xfe\xed\xfa\xce"),
+    ("macOS Mach-O Executable (64-bit)", b"\xfe\xed\xfa\xcf"),
+    ("macOS Mach-O Executable (reverse 32)", b"\xce\xfa\xed\xfe"),
+    ("macOS Mach-O Executable (reverse 64)", b"\xcf\xfa\xed\xfe"),
+    ("Java Class / Mach-O Universal Binary", b"\xca\xfe\xba\xbe"),
+    ("Shell Script Shebang", b"#!"),
+    ("Windows Shortcut (LNK)", b"L\x00\x00\x00\x01\x14\x02\x00"),
+    ("Windows Help File (CHM/ITSF)", b"ITSF"),
+    ("WebAssembly Binary (WASM)", b"\x00asm"),
+)
+
+_BINARY_SIGS_FOR_TEXT_GUARD: tuple[bytes, ...] = (
+    b"%PDF",
+    b"\x89PNG",
+    b"\xff\xd8\xff",
+    b"GIF8",
+    b"PK\x03\x04",
+    b"7z\xbc\xaf",
+    b"Rar!",
+    b"\xd0\xcf\x11\xe0",
+    b"\x1f\x8b",
+    b"RIFF",
+    b"BM",
+    b"\x1a\x45\xdf\xa3",
+)
+
+MAX_SVG_UPLOAD_BYTES = 5 * 1024 * 1024  # 5MB upper bound for XML/SVG parsing
+
+_SVG_DISALLOWED_TAGS = frozenset({
+    "script", "foreignobject", "iframe", "frame", "frameset",
+    "object", "embed", "applet", "audio", "video", "link", "meta", "base", "form", "input",
+})
+_SVG_URI_ATTRS = frozenset({"href", "src", "action", "formaction", "data"})
+_SVG_ANIM_TAGS = frozenset({"animate", "set", "animatetransform", "animatemotion"})
+
+_SVG_DANGEROUS_RE = re.compile(
+    r"(<\s*script\b|<!\s*(?:doctype|entity)\b|on[a-z]+\s*=|javascript\s*:|vbscript\s*:|"
+    r"data\s*:\s*(?:text/html|image/svg\+xml)|<\s*foreignObject\b|<\s*iframe\b|"
+    r"<\s*object\b|<\s*embed\b)",
+    re.IGNORECASE,
+)
+
+
+def _normalize_svg_value(val: str) -> str:
+    """Decode XML/HTML entities and strip control whitespace to defeat obfuscation."""
+    decoded = html.unescape(val or "")
+    return re.sub(r"[\x00-\x20]+", "", decoded).lower()
+
+
+def detect_dangerous_file_signature(header_bytes: bytes) -> Optional[str]:
+    """Return dangerous signature description if *header_bytes* begins with an executable/script signature."""
+    if not header_bytes:
+        return None
+    effective = header_bytes[3:] if header_bytes.startswith(b"\xef\xbb\xbf") else header_bytes
+    for name, magic in _DANGEROUS_SIGNATURES:
+        if effective.startswith(magic):
+            return name
+    return None
+
+
+def validate_svg_safety(raw_bytes: bytes) -> tuple[bool, str]:
+    """Strictly validate SVG XML and reject active scripting, entities, CSS imports, or remote refs."""
+    if not raw_bytes:
+        return False, "Empty SVG file cannot be uploaded"
+    if len(raw_bytes) > MAX_SVG_UPLOAD_BYTES:
+        return False, f"SVG file too large. Maximum SVG size is {MAX_SVG_UPLOAD_BYTES // (1024 * 1024)}MB"
+    if b"\x00" in raw_bytes:
+        return False, "Null byte detected in SVG file"
+
+    try:
+        text = raw_bytes.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return False, "Unreadable SVG file content (invalid UTF-8)"
+
+    if _SVG_DANGEROUS_RE.search(text) or _SVG_DANGEROUS_RE.search(html.unescape(text)):
+        return False, "Unsafe active content detected in SVG file"
+
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return False, "Invalid or malformed SVG XML content"
+
+    root_tag = root.tag.rsplit("}", 1)[-1].lower()
+    if root_tag != "svg":
+        return False, "Root element of .svg file must be <svg>"
+
+    for elem in root.iter():
+        local_tag = elem.tag.rsplit("}", 1)[-1].lower() if isinstance(elem.tag, str) else ""
+        if local_tag in _SVG_DISALLOWED_TAGS:
+            return False, f"Unsafe <{local_tag}> element detected in SVG file"
+
+        if local_tag == "style" and elem.text:
+            norm_css = _normalize_svg_value(elem.text)
+            if any(tok in norm_css for tok in ("@import", "url(", "expression(", "-moz-binding", "behavior:")):
+                return False, "Unsafe CSS construct detected in SVG <style> block"
+
+        if local_tag in _SVG_ANIM_TAGS:
+            target_attr = _normalize_svg_value(elem.attrib.get("attributeName", "") or elem.attrib.get("attributename", ""))
+            if target_attr in ("href", "xlink:href", "src") or target_attr.startswith("on"):
+                return False, "Unsafe SVG animation targeting URL/event attribute"
+
+        for attr_key, attr_val in elem.attrib.items():
+            local_attr = attr_key.rsplit("}", 1)[-1].lower()
+            if local_attr.startswith("on"):
+                return False, "Unsafe event handler attribute detected in SVG file"
+
+            norm_val = _normalize_svg_value(attr_val)
+            if any(scheme in norm_val for scheme in ("javascript:", "vbscript:", "data:text/html", "data:image/svg+xml")):
+                return False, "Unsafe active URI scheme detected in SVG file"
+
+            if local_attr in _SVG_URI_ATTRS and norm_val:
+                if norm_val.startswith(("http://", "https://", "//")):
+                    return False, "External URL references are not allowed in uploaded SVG files"
+
+    return True, ""
+
+
+def validate_uploaded_file_signature(filename: str, header_bytes: bytes) -> tuple[bool, str]:
+    """
+    Server-side magic-byte and signature verification mirroring frontend validation.
+    """
+    if not header_bytes:
+        return False, "Empty file cannot be uploaded"
+
+    dangerous = detect_dangerous_file_signature(header_bytes)
+    if dangerous:
+        return False, f"Security violation: {dangerous} detected"
+
+    ext = os.path.splitext(filename)[1].lower()
+    effective_header = header_bytes[3:] if header_bytes.startswith(b"\xef\xbb\xbf") else header_bytes
+
+    if ext == ".pdf":
+        if not effective_header.startswith(b"%PDF"):
+            return False, "File content does not match PDF format"
+    elif ext == ".png":
+        if not header_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+            return False, "File content does not match PNG format"
+    elif ext in (".jpg", ".jpeg"):
+        if not header_bytes.startswith(b"\xff\xd8\xff"):
+            return False, "File content does not match JPEG format"
+    elif ext == ".gif":
+        if not (header_bytes.startswith(b"GIF87a") or header_bytes.startswith(b"GIF89a")):
+            return False, "File content does not match GIF format"
+    elif ext == ".bmp":
+        if not header_bytes.startswith(b"BM"):
+            return False, "File content does not match BMP format"
+    elif ext == ".webp":
+        if len(header_bytes) < 12 or not (header_bytes.startswith(b"RIFF") and header_bytes[8:12] == b"WEBP"):
+            return False, "File content does not match WebP format"
+    elif ext in (".zip", ".docx", ".xlsx", ".pptx", ".odt"):
+        if ext == ".zip":
+            if not (header_bytes.startswith(b"PK\x03\x04") or header_bytes.startswith(b"PK\x05\x06")):
+                return False, "File content does not match ZIP format"
+        elif not (header_bytes.startswith(b"PK\x03\x04") or header_bytes.startswith(b"\xd0\xcf\x11\xe0")):
+            return False, f"File content does not match {ext.upper().lstrip('.')} document format"
+    elif ext == ".rar":
+        if not header_bytes.startswith(b"Rar!\x1a\x07"):
+            return False, "File content does not match RAR format"
+    elif ext == ".7z":
+        if not header_bytes.startswith(b"7z\xbc\xaf\x27\x1c"):
+            return False, "File content does not match 7z format"
+    elif ext == ".gz":
+        if not header_bytes.startswith(b"\x1f\x8b"):
+            return False, "File content does not match GZIP format"
+    elif ext == ".wav":
+        if len(header_bytes) < 12 or not (header_bytes.startswith(b"RIFF") and header_bytes[8:12] == b"WAVE"):
+            return False, "File content does not match WAV format"
+    elif ext == ".avi":
+        if len(header_bytes) < 12 or not (header_bytes.startswith(b"RIFF") and header_bytes[8:12] == b"AVI "):
+            return False, "File content does not match AVI format"
+    elif ext == ".mkv":
+        if not header_bytes.startswith(b"\x1a\x45\xdf\xa3"):
+            return False, "File content does not match MKV format"
+    elif ext in (".txt", ".md", ".csv", ".json", ".xml", ".svg"):
+        if b"\x00" in header_bytes:
+            return False, "Null byte detected in text file header"
+        for sig in _BINARY_SIGS_FOR_TEXT_GUARD:
+            if effective_header.startswith(sig):
+                return False, f"Binary content detected in text file ({ext})"
+
+    return True, ""
+
+
+def restrict_file_permissions(path: str, mode: int = 0o600) -> None:
+    """Apply restrictive filesystem permissions (best-effort across OSes)."""
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
 def sanitize_filename(filename: str) -> str:
     """
     Sanitize an untrusted filename for safe storage and display.
@@ -294,17 +490,29 @@ def sanitize_filename(filename: str) -> str:
     return filename
 
 
+def _get_rate_limit_route_scope(request: Request) -> str:
+    """Resolve the route template (or URL path) to namespace per-endpoint rate limits."""
+    scope = getattr(request, "scope", None)
+    route = scope.get("route") if isinstance(scope, dict) else None
+    route_path = getattr(route, "path", None)
+    if route_path:
+        return str(route_path)
+    url_path = getattr(getattr(request, "url", None), "path", None)
+    return str(url_path) if url_path else "default"
+
+
 def check_rate_limit(request: Request, limit: int = 60) -> None:
     """
-    Rate limiting based on client IP address (with a shared fallback bucket
-    when client IP cannot be determined so limiters never fail open).
+    Per-endpoint rate limiting based on client IP address (with a shared fallback
+    bucket when client IP cannot be determined so limiters never fail open).
     """
     from services import analytics
     client_ip = analytics.get_client_ip(request) if request.client is not None else "unknown"
+    route_scope = _get_rate_limit_route_scope(request)
     if not client_ip or client_ip.lower() == "unknown":
-        check_rate_limit_keyed("unknown", limit=limit * 2, window_seconds=60)
+        check_rate_limit_keyed(f"unknown:{route_scope}", limit=limit * 2, window_seconds=60)
         return
-    check_rate_limit_keyed(client_ip, limit=limit, window_seconds=60)
+    check_rate_limit_keyed(f"{route_scope}:{client_ip}", limit=limit, window_seconds=60)
 
 
 def check_rate_limit_keyed(key: str, limit: int = 60, window_seconds: int = 60) -> None:
@@ -704,6 +912,7 @@ def add_security_headers(response: Response) -> Response:
     _extra_ws    = f" {_ws_backend}" if _ws_backend else ""
     # Preserve stricter route-level CSP (e.g., "sandbox; default-src 'none';" on view_only /share)
     if "Content-Security-Policy" not in response.headers:
+        _prod_csp = " upgrade-insecure-requests;" if is_production_env() else ""
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; "
             "script-src 'self'; "
@@ -711,12 +920,21 @@ def add_security_headers(response: Response) -> Response:
             "img-src 'self' data: blob: https:; "
             "font-src 'self' data: https:; "
             f"connect-src 'self' {frontend_url} {_ws_url}{_extra_ws}; "
+            "object-src 'none'; "
             "frame-ancestors 'none'; "
             "base-uri 'self'; "
-            "form-action 'self'; "
-            "upgrade-insecure-requests;"
+            "form-action 'self';"
+            + _prod_csp
         )
-    
+
+    # Enforce no-store caching defaults unless route explicitly specifies cache behavior
+    if "Cache-Control" not in response.headers:
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, private"
+    if "Pragma" not in response.headers:
+        response.headers["Pragma"] = "no-cache"
+    if "Expires" not in response.headers:
+        response.headers["Expires"] = "0"
+
     # Strict Transport Security - force HTTPS for 1 year
     if is_production_env():
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains; preload"

@@ -265,3 +265,43 @@ def test_unknown_ip_and_missing_request_client_do_not_bypass_rate_limit():
     assert security.check_ws_rate_limit("unknown", limit=2) is False
     assert security.check_ws_rate_limit("", limit=2) is False
 
+
+def test_rate_limit_is_scoped_per_endpoint_route():
+    """AUD-001: Exhausting rate limit on one route must not lock out a different route for the same IP."""
+    security.set_redis_client(None)
+    security.rate_limit_storage.clear()
+
+    class MockClient:
+        host = "198.51.100.10"
+
+    class MockRoute:
+        def __init__(self, path):
+            self.path = path
+
+    class MockRequest:
+        def __init__(self, route_path, url_path=None):
+            self.client = MockClient()
+            self.headers = {}
+            self.scope = {"route": MockRoute(route_path)} if route_path else {}
+            self.url = type("Url", (), {"path": url_path or route_path})()
+
+    upload_req = MockRequest("/upload")
+    seal_req = MockRequest("/seal")
+
+    # Exhaust /upload with limit=2
+    security.check_rate_limit(upload_req, limit=2)
+    security.check_rate_limit(upload_req, limit=2)
+    with pytest.raises(HTTPException) as exc_info:
+        security.check_rate_limit(upload_req, limit=2)
+    assert exc_info.value.status_code == 429
+
+    # /seal for the exact same client IP must still succeed
+    security.check_rate_limit(seal_req, limit=2)
+
+    # Parameterized route template shares bucket across different tokens on the same endpoint
+    share_a = MockRequest("/share/{token}", "/share/tokA")
+    share_b = MockRequest("/share/{token}", "/share/tokB")
+    security.check_rate_limit(share_a, limit=1)
+    with pytest.raises(HTTPException) as exc_share:
+        security.check_rate_limit(share_b, limit=1)
+    assert exc_share.value.status_code == 429
