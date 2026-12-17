@@ -488,9 +488,13 @@ async def share_file(
 
         # Determine MIME type
         if view_only:
-            mime_type, _ = mimetypes.guess_type(filename)
-            if not mime_type:
-                mime_type = "application/octet-stream"
+            ext_lower = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+            if ext_lower in ("html", "htm", "xhtml"):
+                mime_type = "text/plain; charset=utf-8"
+            else:
+                mime_type, _ = mimetypes.guess_type(filename)
+                if not mime_type:
+                    mime_type = "application/octet-stream"
             content_disposition = security.build_content_disposition(filename, 'inline')
         else:
             mime_type = "application/octet-stream"

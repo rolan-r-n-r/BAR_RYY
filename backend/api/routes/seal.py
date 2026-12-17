@@ -96,19 +96,24 @@ async def seal_container(
         
         # Generate response based on storage mode
         if request.storage_mode == 'server':
-            # Get frontend URL for share links
+            # Get frontend URL for share links — never trust unvalidated Origin/Referer headers
             from core.config import settings
+            from core.csrf import _origin_is_allowed
             base_url = settings.frontend_url
             if not base_url:
-                # Fallback to request origin
-                base_url = req.headers.get("origin") or req.headers.get("referer") or "http://localhost:5173"
-                try:
-                    if base_url and "/" in base_url[8:]:
+                candidate = req.headers.get("origin") or req.headers.get("referer") or ""
+                if candidate:
+                    try:
                         from urllib.parse import urlparse
-                        parsed = urlparse(base_url)
-                        base_url = f"{parsed.scheme}://{parsed.netloc}"
-                except Exception:
-                    pass
+                        parsed = urlparse(candidate)
+                        if parsed.scheme and parsed.netloc:
+                            candidate = f"{parsed.scheme}://{parsed.netloc}"
+                    except Exception:
+                        candidate = ""
+                if candidate and _origin_is_allowed(candidate, settings.allowed_origins):
+                    base_url = candidate
+                else:
+                    base_url = settings.allowed_origins[0] if settings.allowed_origins else "http://localhost:5173"
             
             # Process server-side file
             server_result = await encryption_service.create_server_side_file(
